@@ -21,9 +21,12 @@ config:
 
           log() { printf '[Launcher] %s\n' "$*"; }
 
-          if [[ -d .git && "${AUTO_UPDATE:-0}" == 1 ]]; then
+          # Stop during the preparation must not go on to start the application.
+          trap 'exit 130' INT TERM
+
+          if [[ -d .git && "${AUTO_UPDATE:-0}" =~ ^(1|true)$ ]]; then
             log 'Pulling the latest files from Git.'
-            GIT_TERMINAL_PROMPT=0 git pull </dev/null 2>&1 | sed 's#//[^/@]*@#//***@#g'
+            GIT_TERMINAL_PROMPT=0 git pull </dev/null 2>&1 | sed "s#//[^ ']*@#//***@#g"
             [[ "${PIPESTATUS[0]}" == 0 ]] || log 'git pull failed; starting the files that are already here.'
           fi
           if [[ -n "${PY_PACKAGES:-}" ]]; then
@@ -66,14 +69,30 @@ scripts:
         exit 0
       fi
 
+      # Percent-encode one value for the user part of a URL.
+      urlencode() {
+        local LC_ALL=C i char
+        for ((i = 0; i < ${#1}; i++)); do
+          char="${1:i:1}"
+          case "${char}" in
+            [a-zA-Z0-9._~-]) printf '%s' "${char}" ;;
+            *) printf '%%%02X' "$(($(printf '%d' "'${char}") & 255))" ;;
+          esac
+        done
+      }
+
       url="${GIT_ADDRESS}"
       [[ "${url}" == *.git ]] || url="${url}.git"
+      # The form an earlier install stored, without encoding.
+      plain_url="${url}"
       if [[ -n "${USERNAME:-}${ACCESS_TOKEN:-}" ]]; then
-        url="https://${USERNAME:-}:${ACCESS_TOKEN:-}@$(cut -d/ -f3- <<<"${url}")"
+        host_path="$(cut -d/ -f3- <<<"${url}")"
+        url="https://$(urlencode "${USERNAME:-}"):$(urlencode "${ACCESS_TOKEN:-}")@${host_path}"
+        plain_url="https://${USERNAME:-}:${ACCESS_TOKEN:-}@${host_path}"
       fi
       export GIT_TERMINAL_PROMPT=0
       git config --global --add safe.directory /mnt/server
-      redact() { sed 's#//[^/@]*@#//***@#g'; }
+      redact() { sed "s#//[^ ']*@#//***@#g"; }
 
       # The empty launcher directory must not count as user files.
       rmdir .egg 2>/dev/null || true
@@ -84,7 +103,9 @@ scripts:
             echo 'Files found with no git config; not touching them.'
             exit 10
           fi
-          if [[ "$(git config --get remote.origin.url)" == "${url}" ]]; then
+          origin="$(git config --get remote.origin.url || true)"
+          if [[ "${origin}" == "${url}" || "${origin}" == "${plain_url}" ]]; then
+            git remote set-url origin "${url}"
             git pull 2>&1 | redact || echo 'git pull failed; keeping the existing files.'
           fi
         fi
