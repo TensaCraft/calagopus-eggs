@@ -1,10 +1,143 @@
 uuid: 268215dd-4ebe-52bf-b481-e6c66f9b103f
 name: Quilt
-description: A universal Quilt server installed with the official Quilt installer, strict metadata resolution, SHA-256 verification,
-  and official Pterodactyl Java images.
+description: A universal Quilt server installed with the official Quilt installer, strict metadata resolution, SHA-256 verification, and official Pterodactyl Java images.
 author: GIGABAIT
 config:
   files:
+    .egg/start.sh:
+      create_new: true
+      parser: file
+      replace:
+      - match: '#!/bin/bash'
+        insert_new: true
+        update_existing: true
+        if_value: null
+        replace_with: |-
+          #!/bin/bash
+          # Written by the panel before every start; edits made here are lost.
+          # Source: https://github.com/TensaCraft/calagopus-eggs
+          rm -f -- "$0"
+          cd /home/container || exit 1
+
+          log() { printf '[Launcher] %s\n' "$*"; }
+          fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
+          download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
+          is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
+          save_version() {
+            printf '%s\n' "$1" > .egg-version.part
+            mv -f .egg-version.part .egg-version
+          }
+
+          # >>> server type
+          core_file=quilt-server-launch.jar
+          core_present() { [[ -s "${core_file}" ]]; }
+          # jq is pinned by version and checksum, and checked again on every start.
+          install_jq() {
+            local arch sum
+            case "$(uname -m)" in
+              x86_64|amd64) arch=amd64 sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+              aarch64|arm64) arch=arm64 sum=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+              *) log "Unsupported CPU architecture: $(uname -m)."; return 1 ;;
+            esac
+            mkdir -p .egg
+            JQ=".egg/jq-1.8.2-${arch}"
+            if ! echo "${sum}  ${JQ}" | sha256sum -c --status 2>/dev/null; then
+              rm -f -- "${JQ}" "${JQ}.part"
+              fetch -o "${JQ}.part" "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-${arch}"
+              echo "${sum}  ${JQ}.part" | sha256sum -c --status
+              mv -f -- "${JQ}.part" "${JQ}"
+            fi
+            chmod 0755 "${JQ}"
+          }
+          install_core() (
+            set -euo pipefail
+            stage=''
+            trap 'rm -rf -- "${stage}" .egg/*.part .egg-version.part' EXIT
+            install_jq
+            meta=https://meta.quiltmc.org/v3/versions
+            game="${MINECRAFT_VERSION}"
+            [[ "${game}" != latest ]] || game="$(fetch "${meta}/game" | "${JQ}" -er '[.[] | select(.stable == true)][0].version')"
+            loader="${QUILT_LOADER_VERSION}"
+            [[ "${loader}" != latest ]] || loader="$(fetch "${meta}/loader" | "${JQ}" -er '[.[] | select(.version | contains("-") | not)][0].version')"
+            installer_json="$(fetch "${meta}/installer" | "${JQ}" -ec --arg version "${QUILT_INSTALLER_VERSION}" 'if $version == "latest" then .[0] else [.[] | select(.version == $version)][0] end')"
+            installer="$("${JQ}" -er '.version' <<<"${installer_json}")"
+            url="$("${JQ}" -er '.url' <<<"${installer_json}")"
+            target="${game} loader ${loader} installer ${installer}"
+            if is_current "${target}"; then log "Quilt ${target} is already current."; exit 0; fi
+            log "Installing Quilt ${target} (now: $(installed))."
+            stage="$(mktemp -d /home/container/.quilt-update.XXXXXX)"
+            download "${stage}/quilt-installer.jar" "${url}"
+            sum="$(fetch "${url}.sha256")"
+            echo "${sum}  ${stage}/quilt-installer.jar" | sha256sum -c -
+            java -jar "${stage}/quilt-installer.jar" install server "${game}" "${loader}" --install-dir="${stage}" --download-server
+            [[ -s "${stage}/quilt-server-launch.jar" && -d "${stage}/libraries" ]]
+            mkdir -p libraries mods
+            cp -a "${stage}/libraries/." libraries/
+            if [[ -s "${stage}/server.jar" ]]; then mv -f -- "${stage}/server.jar" server.jar; fi
+            mv -f -- "${stage}/quilt-server-launch.jar" "${core_file}"
+            save_version "${target}"
+            log "Installed Quilt ${target}."
+          )
+          # <<< server type
+
+          if [[ -e .egg/reinstall ]] || ! core_present || [[ "${AUTO_UPDATE:-true}" == true ]]; then
+            # Called on its own line: inside a condition bash would ignore "set -e" in the function.
+            install_core </dev/null; status=$?
+            if [[ "${status}" == 0 ]]; then
+              rm -f .egg/reinstall
+            elif core_present; then
+              log 'Update failed; starting the existing installation.'
+            else
+              log 'ERROR: the server core could not be installed (see above), so there is nothing to start.'
+              exit 1
+            fi
+          else
+            log 'Automatic updates are off.'
+          fi
+
+          if [[ "${1:-}" == java ]]; then
+            shift
+            opts=(-Dterminal.jline=false -Dterminal.ansi=true)
+            # Aikar's G1GC flags (game servers only).
+            [[ "${JVM_PRESET:-default}" == aikar ]] && opts+=(
+              -XX:+UseG1GC
+              -XX:+ParallelRefProcEnabled
+              -XX:MaxGCPauseMillis=200
+              -XX:+UnlockExperimentalVMOptions
+              -XX:+DisableExplicitGC
+              -XX:+AlwaysPreTouch
+              -XX:G1NewSizePercent=30
+              -XX:G1MaxNewSizePercent=40
+              -XX:G1HeapRegionSize=8M
+              -XX:G1ReservePercent=20
+              -XX:G1HeapWastePercent=5
+              -XX:G1MixedGCCountTarget=4
+              -XX:InitiatingHeapOccupancyPercent=15
+              -XX:G1MixedGCLiveThresholdPercent=90
+              -XX:G1RSetUpdatingPauseTimePercent=5
+              -XX:SurvivorRatio=32
+              -XX:+PerfDisableSharedMem
+              -XX:MaxTenuringThreshold=1
+              -Dusing.aikars.flags=https://mcflags.emc.gs
+              -Daikars.new.flags=true
+            )
+            if [[ "${SERVER_MEMORY:-0}" =~ ^[1-9][0-9]*$ ]]; then
+              log "Memory limit ${SERVER_MEMORY} MB, Java heap up to ${HEAP_PERCENT}%."
+            else
+              # Without a limit the percentage would count from the whole host.
+              opts+=("-Xmx${HEAP_MAX_MB}M")
+              log "No memory limit; Java heap capped at ${HEAP_MAX_MB} MB."
+            fi
+            set -- java "${opts[@]}" "$@"
+          fi
+          log "Starting: $*"
+          exec "$@"
+      - match: ''
+        insert_new: false
+        update_existing: true
+        if_value: null
+        replace_with: ''
     server.properties:
       create_new: true
       parser: properties
@@ -183,43 +316,18 @@ config:
     value: stop
 scripts:
   installation:
-    container: ghcr.io/pelican-eggs/yolks:java_21
+    container: ghcr.io/pterodactyl/installers:debian
     entrypoint: bash
     content: |
       #!/bin/bash
       set -euo pipefail
 
       cd /mnt/server
-
-      if [[ "${MINECRAFT_VERSION}" == "latest" ]]; then
-        game_version="$(curl -fsSL https://meta.quiltmc.org/v3/versions/game | jq -er '[.[] | select(.stable == true)][0].version')"
-      else
-        game_version="${MINECRAFT_VERSION}"
-      fi
-      if [[ "${QUILT_LOADER_VERSION}" == "latest" ]]; then
-        loader_version="$(curl -fsSL https://meta.quiltmc.org/v3/versions/loader | jq -er '[.[] | select(.version | contains("-") | not)][0].version')"
-      else
-        loader_version="${QUILT_LOADER_VERSION}"
-      fi
-      if [[ "${QUILT_INSTALLER_VERSION}" == "latest" ]]; then
-        installer_json="$(curl -fsSL https://meta.quiltmc.org/v3/versions/installer | jq -ec '.[0]')"
-      else
-        installer_json="$(curl -fsSL https://meta.quiltmc.org/v3/versions/installer | jq -ec --arg version "${QUILT_INSTALLER_VERSION}" '[.[] | select(.version == $version)][0]')"
-      fi
-      installer_version="$(jq -er '.version' <<<"${installer_json}")"
-      installer_url="$(jq -er '.url' <<<"${installer_json}")"
-      expected_hash="$(curl -fsSL "${installer_url}.sha256")"
-      curl -fL --retry 3 --retry-delay 2 -o quilt-installer.jar.part "${installer_url}"
-      printf '%s  %s\n' "${expected_hash}" quilt-installer.jar.part | sha256sum -c -
-      mv -f quilt-installer.jar.part quilt-installer.jar
-      java -jar quilt-installer.jar install server "${game_version}" "${loader_version}" --install-dir=/mnt/server --download-server
-      rm -f quilt-installer.jar
-      [[ -s quilt-server-launch.jar ]] || { echo "Quilt launcher was not created." >&2; exit 1; }
-      mkdir -p mods
-      printf '%s\n' "${game_version} loader ${loader_version} installer ${installer_version}" > .egg-version
-      echo "Installed Quilt ${game_version} with loader ${loader_version}."
+      mkdir -p .egg mods
+      touch .egg/reinstall
+      echo "The server core is downloaded on the first start."
 startup_commands:
-  Default: bash -c 'source${IFS}<(printf${IFS}%s${IFS}H4sIAAAAAAAAA22Vx7KkiBFF9+8r0JN5C2IGKLwmRiG8KQpT2KKjQwGFp/Aetf5d1VJop1ydzMWNm6vzxz9AcdlCcTQVH2UGfPsGfP7pn4zrGP9wTZ5xhL/+Mo9L+q9P4Pffgc+f+Al8//4bMBdp+wEA/Vi2cwZ8/Xn6Ar5kbFKY/w2BeLEPxXrBg+OL3pFEqbWaVefyHleLnt9Dgb3G4RKFS2FJD0EUAtVeLb+cels1ydWAh0NL2h5p5FPEFmoGs6WtVpC6jTBGnXAUt65dEizFDbJS4pht6AKMK5RRkIywW+XZWMqdTtYr3vLeXbSOe7Yt61YZm0ZjCgzmuOs/p8afnWi8M+9uPETziqVokxdMepIV3EPFXK3uJmt8Nc8wxDXFMDxc9eUOa7yrDE5aI44ddMuixX2IPkUiOXgbuiMvCJcPJA7Gr9XWw+4gG/qNkUd0P5MC75t6S/JwS1GQd42YcKehNHlZv6qxdlTJo+0HlN5aXVm3k3UpLC1HXTGp00aVCOPcUOqx3S1otRV9szcj2dLZwo+8E72DB+znmGT5bJw0BRno7TGkF5uoyX529sFIzIE3m9dEURfISIjAsi8auS6C3hJt51zpe6HXBuwJYvAUAgKiVA+q+s1M6LNx0meqxTMfwvlDtw9CZ/dGQkxNT5B9jEe453ZYuhZm5sttkUWaySShkx6jX2s0BTM1y+XBxXt5dxuv+YNJSDrJn135mivZXhknYueSkNmLoXZshh37SHWsdrQO+noX9Yym8NpE8oSnG0JSPWynYsxN1AoKQmcbN5UVsfKkDZ7roxL4JbWH4wy83LDnkyu7WuvedT0hpQuLbl1VIhRQt7yQCFA+PMogMWzDtWyBccVxrs+TuR4qAYWuGyqgogUoUy6CXxSjlK9MYDx6HZejenqEIjIIlYbg2PV6o7ath0xH2x/ZmexQBq0Ojq/ZWeHUkq2X7binYuAHghGCfLtw2ytWg5y9BDuMsMi4q0vkSNndbW+NJ2mldm5OGOOJ6vZ9tS9Dh5Vn5e+rx3mW1O+pvbvuOKjIKb4GrcwpH5kdNgLfX7ZRXMr3jORMZ81n9tGgq0oOzOHpuzTvE3gWbFY3PHaB1CwkqZ3MvcqJOZCG8SPzilGTWSLtBtvsCQ9tdfuEjIUhT0pbbq948Yw4XqNy8aQN6V8K0SiLeq5UnkbEIip0sVzyBk6WF4aOCbsV1pJeH5BcCd2Wsvbdy4fqdpo5fwl91aop83w+CYfDdB9VU4h3HzezwmzJEpbRqFVFS4Sn7TfeFCW7DfseuvrW8rrj08kJS25HHAwy48wKN/1BIukouOopqSW3MkSI1pEl1vGu6UUR1cNMrRi80i7tOrPCVPnzthJTs5gRCitnBT1XMYyQKL11zcnp0ebnW9vfxmhZmCPU2vx6sK1PF1Lgjoi0ku1Ms4OIEPzZ7PYluxuIx2c4Vi5rnMvgvo/0Imdggsa1lsG5pd6zbJIP6KE4Tz27yDwhV6/d0cPUZjkNjB/VVSyhtLzwumE966YLdpagpfUhyk+3pnPXu9mQ95gD28A2oVd4XU8Z3pW6W+res6nS9iyZUn+N0Zq3Hs3Cjs+Gzqo9deeZOi2eXIcWO6cLpRg9si4kEe6amVp6uvrsvJAkjsLUyd2TtWDksBFvLShie3nWs8XlDPMF/ADeXkgJDPgleXN+lv1/6actgB8/gPRZdMDXN2aZO8Dtk2hOvwNckT5rIIvKV5r8BkxzNM5lm/8UBpDu5fSfpWzf99crmsuu/fUL+NtfLh/pa0rfQvl/iXw5RfE77devj6z8SPf0+XbU3z8//g2TC4dQuwYAAA==|base64${IFS}-d|gzip${IFS}-d)' -- java -Xms128M -XX:MaxRAMPercentage=95.0 -Dterminal.jline=false -Dterminal.ansi=true -jar quilt-server-launch.jar nogui
+  Default: bash .egg/start.sh java -Xms{{HEAP_START_MB}}M -XX:MaxRAMPercentage={{HEAP_PERCENT}}.0 {{JVM_EXTRA_ARGS}} -jar quilt-server-launch.jar nogui
 force_outgoing_ip: false
 separate_port: false
 features:
@@ -387,9 +495,9 @@ variables:
 - name: PVP
   name_translations:
     uk: PVP
-  description: Allow player-versus-player combat.
+  description: Allow player-versus-player combat. Works up to Minecraft 1.21.8; since 1.21.9 it is the game rule pvp.
   description_translations:
-    uk: Дозволити бої між гравцями.
+    uk: Дозволити бої між гравцями. Працює до Minecraft 1.21.8; з 1.21.9 це ігрове правило pvp.
   order: 10
   env_variable: PVP
   default_value: 'true'
@@ -454,9 +562,9 @@ variables:
 - name: Allow Nether
   name_translations:
     uk: Дозволити Незер
-  description: Enable the Nether dimension.
+  description: Enable the Nether dimension. Works up to Minecraft 1.21.8; since 1.21.9 it is the game rule allowEnteringNetherUsingPortals.
   description_translations:
-    uk: Увімкнути вимір Незеру.
+    uk: Увімкнути вимір Незеру. Працює до Minecraft 1.21.8; з 1.21.9 це ігрове правило allowEnteringNetherUsingPortals.
   order: 14
   env_variable: ALLOW_NETHER
   default_value: 'true'
@@ -470,9 +578,9 @@ variables:
 - name: Command Blocks
   name_translations:
     uk: Командні блоки
-  description: Enable command blocks.
+  description: Enable command blocks. Works up to Minecraft 1.21.8; since 1.21.9 it is the game rule commandBlocksEnabled.
   description_translations:
-    uk: Увімкнути командні блоки.
+    uk: Увімкнути командні блоки. Працює до Minecraft 1.21.8; з 1.21.9 це ігрове правило commandBlocksEnabled.
   order: 15
   env_variable: ENABLE_COMMAND_BLOCK
   default_value: 'false'
@@ -734,15 +842,17 @@ variables:
     uk: Пароль для увімкненого RCON.
   order: 31
   env_variable: RCON_PASSWORD
-  default_value: change-me-now
+  default_value: ''
   user_viewable: true
   user_editable: true
   secret: true
   rules:
-  - required
+  - required_if:ENABLE_RCON,true
+  - nullable
   - string
   - min:8
   - max:256
+  - not_in:change-me-now,change-me
 - name: Resource Pack URL
   name_translations:
     uk: URL ресурспаку
@@ -793,9 +903,9 @@ variables:
 - name: Automatic Core Updates
   name_translations:
     uk: Автоматичні оновлення ядра
-  description: Check for and install the newest compatible Quilt loader and installer before every server start, including fixed Minecraft versions.
+  description: Before every start, install the newest build allowed by the version and build fields; a pinned build stays.
   description_translations:
-    uk: Перед кожним запуском перевіряти й встановлювати найновіші сумісні Quilt loader та installer, зокрема для фіксованих версій Minecraft.
+    uk: Перед кожним запуском встановлювати найновішу збірку, яку дозволяють поля версії та збірки; закріплена збірка не змінюється.
   order: 35
   env_variable: AUTO_UPDATE
   default_value: 'true'
@@ -806,3 +916,86 @@ variables:
   - required
   - boolean
   - in:true,false
+- name: Java Heap Percent
+  name_translations:
+    uk: Частка пам’яті під купу Java, %
+  description: Share of the server memory limit that the Java heap may use; the rest is left for Java itself and native memory. Used only when the server has a memory limit.
+  description_translations:
+    uk: Яку частку ліміту пам’яті сервера може зайняти купа Java; решта лишається для самої Java та нативної пам’яті. Діє лише для серверів із лімітом пам’яті.
+  order: 36
+  env_variable: HEAP_PERCENT
+  default_value: '75'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:25
+  - max:90
+- name: Initial Java Heap (MB)
+  name_translations:
+    uk: Початкова купа Java (МБ)
+  description: Heap that Java reserves right at the start (-Xms).
+  description_translations:
+    uk: Скільки купи Java резервує одразу під час запуску (-Xms).
+  order: 37
+  env_variable: HEAP_START_MB
+  default_value: '128'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:64
+  - max:65536
+- name: Java Heap Without Limit (MB)
+  name_translations:
+    uk: Купа Java без ліміту (МБ)
+  description: Maximum Java heap, applies only to servers without a memory limit. Servers with a limit use the heap percentage.
+  description_translations:
+    uk: Максимальна купа Java, діє лише для серверів без ліміту пам’яті. Сервери з лімітом використовують частку у відсотках.
+  order: 38
+  env_variable: HEAP_MAX_MB
+  default_value: '4096'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:256
+  - max:262144
+- name: JVM Flags Preset
+  name_translations:
+    uk: Набір прапорців JVM
+  description: 'default: standard Java settings. aikar: Aikar’s G1GC flags for game servers.'
+  description_translations:
+    uk: 'default: стандартні налаштування Java. aikar: прапорці G1GC від Aikar для ігрових серверів.'
+  order: 39
+  env_variable: JVM_PRESET
+  default_value: default
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - string
+  - in:default,aikar
+- name: Extra JVM Arguments
+  name_translations:
+    uk: Додаткові аргументи JVM
+  description: Extra Java options placed before -jar, separated by spaces; quotes are not interpreted. Your own -Xmx overrides the heap settings.
+  description_translations:
+    uk: Додаткові параметри Java перед -jar, через пробіл; лапки не обробляються. Власний -Xmx має перевагу над налаштуваннями купи.
+  order: 40
+  env_variable: JVM_EXTRA_ARGS
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+  - max:1024

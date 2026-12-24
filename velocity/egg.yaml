@@ -1,10 +1,141 @@
 uuid: 73c0d9ee-667d-472a-80bb-8cd12912e5aa
 name: Velocity
-description: A modern Velocity proxy with verified PaperMC downloads, protected forwarding secret storage, and official Pterodactyl
-  Java images.
+description: A modern Velocity proxy with verified PaperMC downloads, protected forwarding secret storage, and official Pterodactyl Java images.
 author: GIGABAIT
 config:
   files:
+    .egg/start.sh:
+      create_new: true
+      parser: file
+      replace:
+      - match: '#!/bin/bash'
+        insert_new: true
+        update_existing: true
+        if_value: null
+        replace_with: |-
+          #!/bin/bash
+          # Written by the panel before every start; edits made here are lost.
+          # Source: https://github.com/TensaCraft/calagopus-eggs
+          rm -f -- "$0"
+          cd /home/container || exit 1
+
+          log() { printf '[Launcher] %s\n' "$*"; }
+          fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
+          download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
+          is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
+          save_version() {
+            printf '%s\n' "$1" > .egg-version.part
+            mv -f .egg-version.part .egg-version
+          }
+
+          # >>> server type
+          core_file="${SERVER_JARFILE}"
+          core_present() { [[ -s "${core_file}" ]]; }
+          # jq is pinned by version and checksum, and checked again on every start.
+          install_jq() {
+            local arch sum
+            case "$(uname -m)" in
+              x86_64|amd64) arch=amd64 sum=b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f ;;
+              aarch64|arm64) arch=arm64 sum=8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 ;;
+              *) log "Unsupported CPU architecture: $(uname -m)."; return 1 ;;
+            esac
+            mkdir -p .egg
+            JQ=".egg/jq-1.8.2-${arch}"
+            if ! echo "${sum}  ${JQ}" | sha256sum -c --status 2>/dev/null; then
+              rm -f -- "${JQ}" "${JQ}.part"
+              fetch -o "${JQ}.part" "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-${arch}"
+              echo "${sum}  ${JQ}.part" | sha256sum -c --status
+              mv -f -- "${JQ}.part" "${JQ}"
+            fi
+            chmod 0755 "${JQ}"
+          }
+          install_core() (
+            set -euo pipefail
+            part="${core_file}.part"
+            trap 'rm -f -- "${part}" .egg/*.part .egg-version.part' EXIT
+            install_jq
+            api=https://fill.papermc.io/v3/projects/velocity
+            version="${VELOCITY_VERSION}"
+            if [[ "${version}" == latest ]]; then
+              version="$(fetch "${api}" | "${JQ}" -er '[.versions[] | .[] | select(test("SNAPSHOT|pre|rc"; "i") | not)][0]')"
+            fi
+            build_json="$(fetch "${api}/versions/${version}/builds/${VELOCITY_BUILD}")"
+            build="$("${JQ}" -er '.id' <<<"${build_json}")"
+            url="$("${JQ}" -er '.downloads["server:default"].url' <<<"${build_json}")"
+            sum="$("${JQ}" -er '.downloads["server:default"].checksums.sha256' <<<"${build_json}")"
+            target="velocity ${version} build ${build}"
+            if is_current "${target}"; then log "${target} is already current."; exit 0; fi
+            log "Installing ${target} (now: $(installed))."
+            download "${part}" "${url}"
+            echo "${sum}  ${part}" | sha256sum -c -
+            mv -f -- "${part}" "${core_file}"
+            save_version "${target}"
+            log "Installed ${target}."
+          )
+          # <<< server type
+
+          if [[ -e .egg/reinstall ]] || ! core_present || [[ "${AUTO_UPDATE:-true}" == true ]]; then
+            # Called on its own line: inside a condition bash would ignore "set -e" in the function.
+            install_core </dev/null; status=$?
+            if [[ "${status}" == 0 ]]; then
+              rm -f .egg/reinstall
+            elif core_present; then
+              log 'Update failed; starting the existing installation.'
+            else
+              log 'ERROR: the server core could not be installed (see above), so there is nothing to start.'
+              exit 1
+            fi
+          else
+            log 'Automatic updates are off.'
+          fi
+
+          # >>> server type
+          (umask 077 && printf '%s\n' "${VELOCITY_SECRET}" > forwarding.secret)
+          # <<< server type
+
+          if [[ "${1:-}" == java ]]; then
+            shift
+            opts=(-Dterminal.jline=false -Dterminal.ansi=true)
+            # Aikar's G1GC flags (game servers only).
+            [[ "${JVM_PRESET:-default}" == aikar ]] && opts+=(
+              -XX:+UseG1GC
+              -XX:+ParallelRefProcEnabled
+              -XX:MaxGCPauseMillis=200
+              -XX:+UnlockExperimentalVMOptions
+              -XX:+DisableExplicitGC
+              -XX:+AlwaysPreTouch
+              -XX:G1NewSizePercent=30
+              -XX:G1MaxNewSizePercent=40
+              -XX:G1HeapRegionSize=8M
+              -XX:G1ReservePercent=20
+              -XX:G1HeapWastePercent=5
+              -XX:G1MixedGCCountTarget=4
+              -XX:InitiatingHeapOccupancyPercent=15
+              -XX:G1MixedGCLiveThresholdPercent=90
+              -XX:G1RSetUpdatingPauseTimePercent=5
+              -XX:SurvivorRatio=32
+              -XX:+PerfDisableSharedMem
+              -XX:MaxTenuringThreshold=1
+              -Dusing.aikars.flags=https://mcflags.emc.gs
+              -Daikars.new.flags=true
+            )
+            if [[ "${SERVER_MEMORY:-0}" =~ ^[1-9][0-9]*$ ]]; then
+              log "Memory limit ${SERVER_MEMORY} MB, Java heap up to ${HEAP_PERCENT}%."
+            else
+              # Without a limit the percentage would count from the whole host.
+              opts+=("-Xmx${HEAP_MAX_MB}M")
+              log "No memory limit; Java heap capped at ${HEAP_MAX_MB} MB."
+            fi
+            set -- java "${opts[@]}" "$@"
+          fi
+          log "Starting: $*"
+          exec "$@"
+      - match: ''
+        insert_new: false
+        update_existing: true
+        if_value: null
+        replace_with: ''
     velocity.toml:
       create_new: true
       parser: toml
@@ -54,43 +185,22 @@ scripts:
       #!/bin/bash
       set -euo pipefail
 
-      export DEBIAN_FRONTEND=noninteractive
-      apt-get update
-      apt-get install -y --no-install-recommends jq ca-certificates
-      rm -rf /var/lib/apt/lists/*
       cd /mnt/server
-      project_json="$(curl -fsSL https://fill.papermc.io/v3/projects/velocity)"
-      if [[ "${VELOCITY_VERSION}" == "latest" ]]; then
-        version="$(jq -r '[.versions[] | .[] | select(test("SNAPSHOT"; "i") | not)][0]' <<<"${project_json}")"
-      else
-        version="${VELOCITY_VERSION}"
-      fi
-      [[ -n "${version}" && "${version}" != "null" ]] || { echo "No stable Velocity version found." >&2; exit 1; }
+      mkdir -p .egg
+      touch .egg/reinstall
 
-      if [[ "${VELOCITY_BUILD}" == "latest" ]]; then
-        build_url="https://fill.papermc.io/v3/projects/velocity/versions/${version}/builds/latest"
-      else
-        build_url="https://fill.papermc.io/v3/projects/velocity/versions/${version}/builds/${VELOCITY_BUILD}"
-      fi
-      build_json="$(curl -fsSL "${build_url}")"
-      build="$(jq -er '.id' <<<"${build_json}")"
-      download_url="$(jq -er '.downloads["server:default"].url' <<<"${build_json}")"
-      expected_hash="$(jq -er '.downloads["server:default"].checksums.sha256' <<<"${build_json}")"
-      curl -fL --retry 3 --retry-delay 2 -o "${SERVER_JARFILE}.part" "${download_url}"
-      printf '%s  %s\n' "${expected_hash}" "${SERVER_JARFILE}.part" | sha256sum -c -
-      mv -f "${SERVER_JARFILE}.part" "${SERVER_JARFILE}"
-
-      case "${version}" in
-        4.*) config_branch="dev/4.0.0" ;;
-        *) config_branch="dev/3.0.0" ;;
-      esac
+      # Wings edits velocity.toml before the first start, so it has to exist already.
       if [[ ! -s velocity.toml ]]; then
-        curl -fL --retry 3 --retry-delay 2 -o velocity.toml "https://raw.githubusercontent.com/PaperMC/Velocity/${config_branch}/proxy/src/main/resources/default-velocity.toml"
+        case "${VELOCITY_VERSION}" in
+          latest|4.*) config_branch="dev/4.0.0" ;;
+          *) config_branch="dev/3.0.0" ;;
+        esac
+        curl -fL --retry 3 --retry-delay 2 -o velocity.toml.part "https://raw.githubusercontent.com/PaperMC/Velocity/${config_branch}/proxy/src/main/resources/default-velocity.toml"
+        mv -f velocity.toml.part velocity.toml
       fi
-      printf '%s\n' "velocity ${version} build ${build}" > .egg-version
-      echo "Installed Velocity ${version} build ${build}."
+      echo "The server core is downloaded on the first start."
 startup_commands:
-  Default: bash -c 'source${IFS}<(printf${IFS}%s${IFS}H4sIAAAAAAAAA22VybKj6BGF9/cp8O2270LRxSiG7qgOM4lBCBAgBpUrOpjF9IOYweV3t64dDm86VyczIofN+fKnv8BRAeAoHB5vRQZ9+wa9//xP9uYYf9xMgXXEX38Z+yn91zv09Sv0/infoe/ff4PGRwreIKjrCzBm0Mdfhw/oQyYGhf1fkKgbeXBoc8KBqumVCW+qayoaxobOwyiK83iri67FQvuZGIrjkbufohKc+GmqsDPM3FuMQ04L7MpJtqhUkqbhvfEyaabQVakJQrxLnXKv+IK51a62Fnwq3QPPqWfdON3JXNTQK28dzd3r3MWnXXGwG7p+CQtj01nQzUC6VY4uIdMN7atAcjdt7Ad+52o55yNYryp72xuOryupKO6uuDyL/RSjkceDlpOAsYXsssQPmWaWKFaUcxPARn5bY9EhNzpcnzdbCXww+9aWW6nE8lossNFBnOx1MWB+gbM78qij8/3sZloQp/e4890K2VVc7o+gU8sSbHqwPjjVAPIxOUquKoYlGunCRNLZpaZuPDlz1+212RjpSAwYbILxx4wQTL3MtK01JVMq/JKrXOsQyrUplUyUdwVtScWzzLXVg+1whs8CKAl1IfmgAeqSe+S5C6m2gHG4C/vFTy6XVpDKQCLC9ARHtHGOxOQGTIYEQEiQnGaTVFR5ERnsunDSc9pIQSrYRmbgPsOslg0nyQllr4FO+MOTfN6K3Fvg8dXP7wTbUx47YoKEChFnGsI8gIUL4gPZcg3v3CazpfUH5roIxex3ajeCSnGZoGGx2XGUC7iogJUo1psG3QeUBCOHSn2qTqeVic2S47AftjMv+c8av50Q64BVAOkDe74dcZdzp/BArGplzz3HKjDbNvxDR/D9kt9xibUoFxarDLG6eXkOktWq+rKE+dHwDF+/Ym2/5DkoqytQt0VzD/COEnPfwKnnm1iSaRg1aw19iErzNMBBWD0mc4nXZXk64YY/ZQSt/OBsOA8pvt+eTbCdgW4fMiveOstsOKEzTWXo1I0JLDXKnypBpE6kJUtcaqcLNR/rMB+fZUvGQ0of8PJApqTZbLBm93zd8jmojmMyn7zbs5ySSTfKqNM317wMoMSVmt4vPik3kZoT06YQQtghWKnm3SXMlcNWB5lJ8OLRdBiJICjZZvasHCyykxkE63C1sItgIYF0OZOwUQsNiqQiaKTVUvyLt6NaXFO0ZNe6NJMy22m4h1V0cea1xlFwPUpGTA3k5txfpye3xgOhuPZs5JYi60dg9PN1Zy5b0pTI0bqv1VCTnLhH7TzqITnWLZWeSHlNMuFK8dU4rgl+VqU7moFxpad+g7GVZO5sPQCCUxX1UaiAFE5j5uW6Ys5h67dnq4HXZpXtyRmvRu070sQE8xU8HsmOyQozTi+HXylfKJCTR5xQrh7CpL5c4QQ/7iidjCgyhohGkqEXVMYZprqAicM98VrOP2AedcUDK3vueLHmI9zf5Ts+jdGzD5Se3CgUeHWEDN1FfQ5yMScmzRZ9H8rX/JOXXz+gH9CLvylJQL8kL53vRfdf9Ull6McPKI0fLfTxjZ3GFrp1STim3yH+kcYVlIVFnSa/QcMY9mMB8k8wQ+laDP9JCvCq13U4Fi348gH9/jfsLa2H9AXuP5soFEMYvaZ9+XjLirepCYcKQijq7f+Q/wf4+HwPrqgZvOIEf9gib4nO6zn8DsGPtknhuAVjWIC0h7OXUcI+eV3xZUjjPh3f0jWNX91/f3/7N76Q8xB0BgAA|base64${IFS}-d|gzip${IFS}-d)' -- java -Xms128M -XX:MaxRAMPercentage=95.0 -Dterminal.jline=false -Dterminal.ansi=true -jar {{SERVER_JARFILE}}
+  Default: bash .egg/start.sh java -Xms{{HEAP_START_MB}}M -XX:MaxRAMPercentage={{HEAP_PERCENT}}.0 {{JVM_EXTRA_ARGS}} -jar {{SERVER_JARFILE}}
 force_outgoing_ip: false
 separate_port: false
 features:
@@ -222,7 +332,7 @@ variables:
     uk: Секрет, спільний із backend-серверами.
   order: 8
   env_variable: VELOCITY_SECRET
-  default_value: change-me-now
+  default_value: ''
   user_viewable: true
   user_editable: true
   secret: true
@@ -231,12 +341,13 @@ variables:
   - string
   - min:8
   - max:256
+  - not_in:change-me-now,change-me
 - name: Automatic Core Updates
   name_translations:
     uk: Автоматичні оновлення ядра
-  description: Check for and install the newest compatible Velocity build before every server start, including fixed Velocity versions.
+  description: Before every start, install the newest build allowed by the version and build fields; a pinned build stays.
   description_translations:
-    uk: Перед кожним запуском перевіряти й встановлювати найновішу сумісну збірку Velocity, зокрема для фіксованих версій.
+    uk: Перед кожним запуском встановлювати найновішу збірку, яку дозволяють поля версії та збірки; закріплена збірка не змінюється.
   order: 9
   env_variable: AUTO_UPDATE
   default_value: 'true'
@@ -247,3 +358,70 @@ variables:
   - required
   - boolean
   - in:true,false
+- name: Java Heap Percent
+  name_translations:
+    uk: Частка пам’яті під купу Java, %
+  description: Share of the server memory limit that the Java heap may use; the rest is left for Java itself and native memory. Used only when the server has a memory limit.
+  description_translations:
+    uk: Яку частку ліміту пам’яті сервера може зайняти купа Java; решта лишається для самої Java та нативної пам’яті. Діє лише для серверів із лімітом пам’яті.
+  order: 10
+  env_variable: HEAP_PERCENT
+  default_value: '75'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:25
+  - max:90
+- name: Initial Java Heap (MB)
+  name_translations:
+    uk: Початкова купа Java (МБ)
+  description: Heap that Java reserves right at the start (-Xms).
+  description_translations:
+    uk: Скільки купи Java резервує одразу під час запуску (-Xms).
+  order: 11
+  env_variable: HEAP_START_MB
+  default_value: '128'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:64
+  - max:65536
+- name: Java Heap Without Limit (MB)
+  name_translations:
+    uk: Купа Java без ліміту (МБ)
+  description: Maximum Java heap, applies only to servers without a memory limit. Servers with a limit use the heap percentage.
+  description_translations:
+    uk: Максимальна купа Java, діє лише для серверів без ліміту пам’яті. Сервери з лімітом використовують частку у відсотках.
+  order: 12
+  env_variable: HEAP_MAX_MB
+  default_value: '1024'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:256
+  - max:262144
+- name: Extra JVM Arguments
+  name_translations:
+    uk: Додаткові аргументи JVM
+  description: Extra Java options placed before -jar, separated by spaces; quotes are not interpreted. Your own -Xmx overrides the heap settings.
+  description_translations:
+    uk: Додаткові параметри Java перед -jar, через пробіл; лапки не обробляються. Власний -Xmx має перевагу над налаштуваннями купи.
+  order: 13
+  env_variable: JVM_EXTRA_ARGS
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+  - max:1024

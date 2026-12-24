@@ -1,10 +1,134 @@
 uuid: 4152ae0b-a7d6-5bb8-952f-1037e97bce7f
 name: NeoForge
-description: A modern NeoForge server with strict Maven metadata resolution, SHA-256 verification, native Calagopus configuration,
-  and official Pterodactyl Java images.
+description: A modern NeoForge server with strict Maven metadata resolution, SHA-256 verification, native Calagopus configuration, and official Pterodactyl Java images.
 author: GIGABAIT
 config:
   files:
+    .egg/start.sh:
+      create_new: true
+      parser: file
+      replace:
+      - match: '#!/bin/bash'
+        insert_new: true
+        update_existing: true
+        if_value: null
+        replace_with: |-
+          #!/bin/bash
+          # Written by the panel before every start; edits made here are lost.
+          # Source: https://github.com/TensaCraft/calagopus-eggs
+          rm -f -- "$0"
+          cd /home/container || exit 1
+
+          log() { printf '[Launcher] %s\n' "$*"; }
+          fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
+          download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
+          is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
+          save_version() {
+            printf '%s\n' "$1" > .egg-version.part
+            mv -f .egg-version.part .egg-version
+          }
+
+          # >>> server type
+          core_file=unix_args.txt
+          core_present() { [[ -s "${core_file}" ]]; }
+          install_core() (
+            set -euo pipefail
+            stage=''
+            trap 'rm -rf -- "${stage}" .egg-version.part' EXIT
+            maven=https://maven.neoforged.net/releases/net/neoforged/neoforge
+            version="${NEOFORGE_VERSION}"
+            if [[ "${version}" == latest ]]; then
+              versions="$(fetch "${maven}/maven-metadata.xml" | grep -oE '<version>[^<]+</version>' | sed -E 's:</?version>::g' | grep -v -- '-')"
+              if [[ "${MINECRAFT_VERSION}" != latest ]]; then
+                case "${MINECRAFT_VERSION}" in
+                  1.*) prefix="${MINECRAFT_VERSION#1.}." ;;
+                  *.*.*) prefix="${MINECRAFT_VERSION}." ;;
+                  *.*) prefix="${MINECRAFT_VERSION}.0." ;;
+                  *) log "Unsupported Minecraft version format: ${MINECRAFT_VERSION}."; exit 1 ;;
+                esac
+                versions="$(awk -v prefix="${prefix}" 'index($0, prefix) == 1' <<<"${versions}")"
+              fi
+              version="$(sort -V <<<"${versions}" | tail -n1)"
+            fi
+            [[ -n "${version}" ]] || { log "No stable NeoForge build supports Minecraft ${MINECRAFT_VERSION}."; exit 1; }
+            target="neoforge ${version}"
+            if is_current "${target}"; then log "${target} is already current."; exit 0; fi
+            log "Installing ${target} (now: $(installed))."
+            stage="$(mktemp -d /home/container/.neoforge-update.XXXXXX)"
+            jar="neoforge-${version}-installer.jar"
+            url="${maven}/${version}/${jar}"
+            download "${stage}/${jar}" "${url}"
+            sum="$(fetch "${url}.sha256")"
+            echo "${sum}  ${stage}/${jar}" | sha256sum -c -
+            (cd "${stage}" && java -jar "${jar}" --installServer)
+            args_file="$(find "${stage}/libraries/net/neoforged/neoforge" -type f -name unix_args.txt -print | sort -V | tail -n1)"
+            [[ -n "${args_file}" ]] || { log "The installer did not create unix_args.txt."; exit 1; }
+            mkdir -p libraries mods
+            cp -a "${stage}/libraries/." libraries/
+            ln -sfn "${args_file#"${stage}"/}" "${core_file}"
+            save_version "${target}"
+            log "Installed ${target}."
+          )
+          # <<< server type
+
+          if [[ -e .egg/reinstall ]] || ! core_present || [[ "${AUTO_UPDATE:-true}" == true ]]; then
+            # Called on its own line: inside a condition bash would ignore "set -e" in the function.
+            install_core </dev/null; status=$?
+            if [[ "${status}" == 0 ]]; then
+              rm -f .egg/reinstall
+            elif core_present; then
+              log 'Update failed; starting the existing installation.'
+            else
+              log 'ERROR: the server core could not be installed (see above), so there is nothing to start.'
+              exit 1
+            fi
+          else
+            log 'Automatic updates are off.'
+          fi
+
+          if [[ "${1:-}" == java ]]; then
+            shift
+            opts=(-Dterminal.jline=false -Dterminal.ansi=true)
+            # Aikar's G1GC flags (game servers only).
+            [[ "${JVM_PRESET:-default}" == aikar ]] && opts+=(
+              -XX:+UseG1GC
+              -XX:+ParallelRefProcEnabled
+              -XX:MaxGCPauseMillis=200
+              -XX:+UnlockExperimentalVMOptions
+              -XX:+DisableExplicitGC
+              -XX:+AlwaysPreTouch
+              -XX:G1NewSizePercent=30
+              -XX:G1MaxNewSizePercent=40
+              -XX:G1HeapRegionSize=8M
+              -XX:G1ReservePercent=20
+              -XX:G1HeapWastePercent=5
+              -XX:G1MixedGCCountTarget=4
+              -XX:InitiatingHeapOccupancyPercent=15
+              -XX:G1MixedGCLiveThresholdPercent=90
+              -XX:G1RSetUpdatingPauseTimePercent=5
+              -XX:SurvivorRatio=32
+              -XX:+PerfDisableSharedMem
+              -XX:MaxTenuringThreshold=1
+              -Dusing.aikars.flags=https://mcflags.emc.gs
+              -Daikars.new.flags=true
+            )
+            if [[ "${SERVER_MEMORY:-0}" =~ ^[1-9][0-9]*$ ]]; then
+              log "Memory limit ${SERVER_MEMORY} MB, Java heap up to ${HEAP_PERCENT}%."
+            else
+              # Without a limit the percentage would count from the whole host.
+              opts+=("-Xmx${HEAP_MAX_MB}M")
+              log "No memory limit; Java heap capped at ${HEAP_MAX_MB} MB."
+            fi
+            set -- java "${opts[@]}" "$@"
+          fi
+          log "Starting: $*"
+          exec "$@"
+      - match: ''
+        insert_new: false
+        update_existing: true
+        if_value: null
+        replace_with: ''
     server.properties:
       create_new: true
       parser: properties
@@ -183,48 +307,18 @@ config:
     value: stop
 scripts:
   installation:
-    container: ghcr.io/pelican-eggs/yolks:java_21
+    container: ghcr.io/pterodactyl/installers:debian
     entrypoint: bash
     content: |
       #!/bin/bash
       set -euo pipefail
 
       cd /mnt/server
-
-      metadata="$(curl -fsSL https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml)"
-      versions="$(grep -oE '<version>[^<]+</version>' <<<"${metadata}" | sed -E 's:</?version>::g')"
-      if [[ "${NEOFORGE_VERSION}" == "latest" ]]; then
-        if [[ "${MINECRAFT_VERSION}" == "latest" ]]; then
-          version="$(grep -v -- '-' <<<"${versions}" | sort -V | tail -n1)"
-        else
-          case "${MINECRAFT_VERSION}" in
-            1.*) prefix="${MINECRAFT_VERSION#1.}." ;;
-            *.*.*) prefix="${MINECRAFT_VERSION}." ;;
-            *.*) prefix="${MINECRAFT_VERSION}.0." ;;
-            *) echo "Unsupported Minecraft version format: ${MINECRAFT_VERSION}" >&2; exit 1 ;;
-          esac
-          version="$(awk -v prefix="${prefix}" 'index($0, prefix) == 1' <<<"${versions}" | grep -v -- '-' | sort -V | tail -n1)"
-        fi
-      else
-        version="${NEOFORGE_VERSION}"
-      fi
-      [[ -n "${version}" ]] || { echo "No stable NeoForge version matched the request." >&2; exit 1; }
-      installer="neoforge-${version}-installer.jar"
-      base_url="https://maven.neoforged.net/releases/net/neoforged/neoforge/${version}/${installer}"
-      curl -fL --retry 3 --retry-delay 2 -o "${installer}.part" "${base_url}"
-      expected_hash="$(curl -fsSL "${base_url}.sha256")"
-      printf '%s  %s\n' "${expected_hash}" "${installer}.part" | sha256sum -c -
-      mv -f "${installer}.part" "${installer}"
-      java -jar "${installer}" --installServer
-      rm -f "${installer}" "${installer}.log"
-      args_file="$(find libraries/net/neoforged/neoforge -type f -name unix_args.txt -print | sort -V | tail -n1)"
-      [[ -n "${args_file}" ]] || { echo "NeoForge unix_args.txt was not created." >&2; exit 1; }
-      ln -sfn "${args_file}" unix_args.txt
-      mkdir -p mods
-      printf '%s\n' "${version}" > .egg-version
-      echo "Installed NeoForge ${version}."
+      mkdir -p .egg mods
+      touch .egg/reinstall
+      echo "The server core is downloaded on the first start."
 startup_commands:
-  Default: bash -c 'source${IFS}<(printf${IFS}%s${IFS}H4sIAAAAAAAAA22Uya6jZhBG9/cpyM1wFyjBzJAoURhtg81gfsDQakXMMxgzk867x50ou9Tq1Lf4VIvS+fYbJCxaJAyG/K1IoU+foPfv/uRsoP9hGyIHpJ9/HJ9T8tc79Ouv0PtXfIc+f/4FGvOkfYOgx7NoxxT6+H74gD5OxHDm/hvKcUIXCbVchJ81u9rs0u1VqOwjx0fYOq8+J3Cxdw20vjAVzy9P1oY5gm3KasIxKZLasV/1dm0C0m6ZEswAN+ZU7HI413u90BvSaQ/cRbx2sSAr+XYGqEEOEzi7W36QLr58VsOYumvEXb9F5wlnriHzNC8LT6WwnmyMfMSY/glKuxqzPmxhaS1BYNgiom3RUUmsLg5IrbDUiLKXcdhU0TCsZc5GAehwb4KFIooIQQmShc9SV7uJZ5tNnU0yNsxmVPXSjuy8dbMjZ/RcP1fkowOXQn5vgoC6N5qo3PKujrprEz1SzMHnAKPFo0+XCqmJONoX2qY469n3AgETSd4EwC03BHZjCoavh6AneKDGIKX5sdVXJuEsUQDcdn1oD1aeSt2vBg7p8Ziump0XlkxXXweQk2AAbIHvznpjUpzGkdHINyY9UUzPPJnSDTMLVpKjxk6XA8vTo0CaJ9uoMVUZY3spWPRY4Ztze0rH2JFKqzpbnVbJ6zW8ELa1lydOF5fYng6r7M9+RD5OBM7d4ZaH702T5n0yU0bi3FEpjn3rZCqHM9LE9dafs+oKHjzc865h2Fpmcig4lXF2nnmFSFvyIIbZDcViYj7mNA4nBoI/x+2kXYKWKExTzSRtS8SDjaA4JT3XPSfKqW+EErdsWL75fiNkSKjXNyk5YXWhtrfXR5QXegOCnITz3TGEu1VXXOl0B+bE6JWHa34ApH3emy04gWYzHrVVDhmJ7wImTfK25UO/Jz7I9Fqta4Hk+8M8xE08unNaeZfJMNm09DDuaBU2JqyqfziSw4jaz0Y9UAKnRcEEFI41E5NFnDWxkahblJt3Oxdpx2W3QzYYPg6f0SdOXes8GwMDGEiChNwCmBhbSkkmMZfSSpUu0Ea7xIZWX+y8UerRuohP1jmhcqsJS37gq60tu4uKRYRB6JcnacUzzu76Tc3q0Vh1V217Xy1zAt1LccwiN7uIfZdP6J3Guxy/+eVcoXY6kRyGr5w2CbMqba4il4yfs3jgmE+j8DEWYcyaYHCVucYCLLNTUuAY5y8GuMiuDqRWWiOBkegErzKKjw3kiK6LF3sciCnUP2zivT/XxxAuyLbeKrP2a3BsKp081pOmRcUahRmy+/lyzh/WqVnlBtmcRmaoex5uCQISUaHFCOCLyt0EK4uyYQVeyd7pre1IOlYOCjiOYpEJq1HyMegQpfV81VgYtxwCcXKxq+ONvsYGBaqEfd1lsqFuCyswF2DRPGDpZ0N7lMeivuae+HH29mQxrMcspD5g6nq3EetIGAinr0K5lifhpb4P6Av08mlCEdCP8YuzvXj8S18tC335AiVR3kEfn7hp7CD7EQdj8hkS8iSqoDQo6iT+BRrG4DkWbfZVtFCyFsM/S9G+8roOxqJrf/qAfvsBe0vqIXmJ+P8axWIIwlfbTx9vafGWrEn0cvvv729/AzSo2WzzBQAA|base64${IFS}-d|gzip${IFS}-d)' -- java -Xms128M -XX:MaxRAMPercentage=95.0 -Dterminal.jline=false -Dterminal.ansi=true @unix_args.txt nogui
+  Default: bash .egg/start.sh java -Xms{{HEAP_START_MB}}M -XX:MaxRAMPercentage={{HEAP_PERCENT}}.0 {{JVM_EXTRA_ARGS}} @unix_args.txt nogui
 force_outgoing_ip: false
 separate_port: false
 features:
@@ -368,9 +462,9 @@ variables:
 - name: PVP
   name_translations:
     uk: PVP
-  description: Allow player-versus-player combat.
+  description: Allow player-versus-player combat. Works up to Minecraft 1.21.8; since 1.21.9 it is the game rule pvp.
   description_translations:
-    uk: Дозволити бої між гравцями.
+    uk: Дозволити бої між гравцями. Працює до Minecraft 1.21.8; з 1.21.9 це ігрове правило pvp.
   order: 9
   env_variable: PVP
   default_value: 'true'
@@ -435,9 +529,9 @@ variables:
 - name: Allow Nether
   name_translations:
     uk: Дозволити Незер
-  description: Enable the Nether dimension.
+  description: Enable the Nether dimension. Works up to Minecraft 1.21.8; since 1.21.9 it is the game rule allowEnteringNetherUsingPortals.
   description_translations:
-    uk: Увімкнути вимір Незеру.
+    uk: Увімкнути вимір Незеру. Працює до Minecraft 1.21.8; з 1.21.9 це ігрове правило allowEnteringNetherUsingPortals.
   order: 13
   env_variable: ALLOW_NETHER
   default_value: 'true'
@@ -451,9 +545,9 @@ variables:
 - name: Command Blocks
   name_translations:
     uk: Командні блоки
-  description: Enable command blocks.
+  description: Enable command blocks. Works up to Minecraft 1.21.8; since 1.21.9 it is the game rule commandBlocksEnabled.
   description_translations:
-    uk: Увімкнути командні блоки.
+    uk: Увімкнути командні блоки. Працює до Minecraft 1.21.8; з 1.21.9 це ігрове правило commandBlocksEnabled.
   order: 14
   env_variable: ENABLE_COMMAND_BLOCK
   default_value: 'false'
@@ -715,15 +809,17 @@ variables:
     uk: Пароль для увімкненого RCON.
   order: 30
   env_variable: RCON_PASSWORD
-  default_value: change-me-now
+  default_value: ''
   user_viewable: true
   user_editable: true
   secret: true
   rules:
-  - required
+  - required_if:ENABLE_RCON,true
+  - nullable
   - string
   - min:8
   - max:256
+  - not_in:change-me-now,change-me
 - name: Resource Pack URL
   name_translations:
     uk: URL ресурспаку
@@ -774,9 +870,9 @@ variables:
 - name: Automatic Core Updates
   name_translations:
     uk: Автоматичні оновлення ядра
-  description: Check for and install the newest compatible NeoForge build before every server start, including fixed Minecraft versions.
+  description: Before every start, install the newest build allowed by the version and build fields; a pinned build stays.
   description_translations:
-    uk: Перед кожним запуском перевіряти й встановлювати найновішу сумісну збірку NeoForge, зокрема для фіксованих версій Minecraft.
+    uk: Перед кожним запуском встановлювати найновішу збірку, яку дозволяють поля версії та збірки; закріплена збірка не змінюється.
   order: 34
   env_variable: AUTO_UPDATE
   default_value: 'true'
@@ -787,3 +883,86 @@ variables:
   - required
   - boolean
   - in:true,false
+- name: Java Heap Percent
+  name_translations:
+    uk: Частка пам’яті під купу Java, %
+  description: Share of the server memory limit that the Java heap may use; the rest is left for Java itself and native memory. Used only when the server has a memory limit.
+  description_translations:
+    uk: Яку частку ліміту пам’яті сервера може зайняти купа Java; решта лишається для самої Java та нативної пам’яті. Діє лише для серверів із лімітом пам’яті.
+  order: 35
+  env_variable: HEAP_PERCENT
+  default_value: '75'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:25
+  - max:90
+- name: Initial Java Heap (MB)
+  name_translations:
+    uk: Початкова купа Java (МБ)
+  description: Heap that Java reserves right at the start (-Xms).
+  description_translations:
+    uk: Скільки купи Java резервує одразу під час запуску (-Xms).
+  order: 36
+  env_variable: HEAP_START_MB
+  default_value: '128'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:64
+  - max:65536
+- name: Java Heap Without Limit (MB)
+  name_translations:
+    uk: Купа Java без ліміту (МБ)
+  description: Maximum Java heap, applies only to servers without a memory limit. Servers with a limit use the heap percentage.
+  description_translations:
+    uk: Максимальна купа Java, діє лише для серверів без ліміту пам’яті. Сервери з лімітом використовують частку у відсотках.
+  order: 37
+  env_variable: HEAP_MAX_MB
+  default_value: '4096'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:256
+  - max:262144
+- name: JVM Flags Preset
+  name_translations:
+    uk: Набір прапорців JVM
+  description: 'default: standard Java settings. aikar: Aikar’s G1GC flags for game servers.'
+  description_translations:
+    uk: 'default: стандартні налаштування Java. aikar: прапорці G1GC від Aikar для ігрових серверів.'
+  order: 38
+  env_variable: JVM_PRESET
+  default_value: default
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - string
+  - in:default,aikar
+- name: Extra JVM Arguments
+  name_translations:
+    uk: Додаткові аргументи JVM
+  description: Extra Java options placed before -jar, separated by spaces; quotes are not interpreted. Your own -Xmx overrides the heap settings.
+  description_translations:
+    uk: Додаткові параметри Java перед -jar, через пробіл; лапки не обробляються. Власний -Xmx має перевагу над налаштуваннями купи.
+  order: 39
+  env_variable: JVM_EXTRA_ARGS
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+  - max:1024
