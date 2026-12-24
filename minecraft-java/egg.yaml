@@ -356,6 +356,13 @@ scripts:
       #!/bin/bash
       set -euo pipefail
 
+      # The core is downloaded by .egg/start.sh, so an old startup command would never get one.
+      if [[ -n "${STARTUP:-}" && "${STARTUP}" != *.egg/start.sh* ]]; then
+        echo "This server's startup command is out of date and cannot install the server core."
+        echo 'Choose the current command on the Startup page, then reinstall. Nothing was changed.'
+        exit 1
+      fi
+
       cd /mnt/server
       mkdir -p .egg
       touch .egg/reinstall
