@@ -1,7 +1,6 @@
-uuid: 898b7385-7f2b-4812-8f3b-41b6d6223b4c
+uuid: c4be6dca-d82f-4351-8e5a-980ab2da4f7a
 name: Rust
-description: A clean Rust Dedicated Server using the official Pterodactyl Rust image, SteamCMD installation, optional Carbon/Oxide
-  support, and native Calagopus variables.
+description: A clean Rust Dedicated Server using the official Pterodactyl Rust image, SteamCMD installation, optional Carbon/Oxide support, and native Calagopus variables.
 author: GIGABAIT
 config:
   files: {}
@@ -32,18 +31,8 @@ scripts:
       mkdir -p /mnt/server/server
       echo "Installed Rust Dedicated Server."
 startup_commands:
-  Procedural Map: exec ./RustDedicated -batchmode -nographics +server.port {{SERVER_PORT}} +server.queryport {{QUERY_PORT}}
-    +server.identity "{{SERVER_IDENTITY}}" +server.gamemode "{{GAMEMODE}}" +rcon.port {{RCON_PORT}} +rcon.ip 0.0.0.0 +rcon.web
-    true +server.hostname "{{HOSTNAME}}" +server.description "{{DESCRIPTION}}" +server.url "{{SERVER_URL}}" +server.headerimage
-    "{{SERVER_IMG}}" +server.logoimage "{{SERVER_LOGO}}" +server.maxplayers {{MAX_PLAYERS}} +rcon.password "{{RCON_PASS}}"
-    +server.saveinterval {{SAVEINTERVAL}} +app.port {{APP_PORT}} +app.publicip "{{APP_PUBLIC_IP}}" +server.tags "{{SERVER_TAGS}}"
-    -logfile logs/server.log +server.level "{{LEVEL}}" +server.worldsize {{WORLD_SIZE}} +server.seed "{{WORLD_SEED}}" {{ADDITIONAL_ARGS}}
-  Custom Map: exec ./RustDedicated -batchmode -nographics +server.port {{SERVER_PORT}} +server.queryport {{QUERY_PORT}} +server.identity
-    "{{SERVER_IDENTITY}}" +server.gamemode "{{GAMEMODE}}" +rcon.port {{RCON_PORT}} +rcon.ip 0.0.0.0 +rcon.web true +server.hostname
-    "{{HOSTNAME}}" +server.description "{{DESCRIPTION}}" +server.url "{{SERVER_URL}}" +server.headerimage "{{SERVER_IMG}}"
-    +server.logoimage "{{SERVER_LOGO}}" +server.maxplayers {{MAX_PLAYERS}} +rcon.password "{{RCON_PASS}}" +server.saveinterval
-    {{SAVEINTERVAL}} +app.port {{APP_PORT}} +app.publicip "{{APP_PUBLIC_IP}}" +server.tags "{{SERVER_TAGS}}" -logfile logs/server.log
-    +server.levelurl "{{MAP_URL}}" {{ADDITIONAL_ARGS}}
+  Procedural Map: exec ./RustDedicated -batchmode -nographics +server.port {{SERVER_PORT}} +server.queryport {{QUERY_PORT}} +server.identity \"{{SERVER_IDENTITY}}\" +server.gamemode \"{{GAMEMODE}}\" +rcon.port {{RCON_PORT}} +rcon.ip 0.0.0.0 +rcon.web true +server.hostname \"{{HOSTNAME}}\" +server.description \"{{DESCRIPTION}}\" +server.url \"{{SERVER_URL}}\" +server.headerimage \"{{SERVER_IMG}}\" +server.logoimage \"{{SERVER_LOGO}}\" +server.maxplayers {{MAX_PLAYERS}} +rcon.password \"{{RCON_PASS}}\" +server.saveinterval {{SAVEINTERVAL}} +app.port {{APP_PORT}} +app.publicip \"{{APP_PUBLIC_IP}}\" +server.tags \"{{SERVER_TAGS}}\" -logfile logs/server.log +server.level \"{{LEVEL}}\" +server.worldsize {{WORLD_SIZE}} +server.seed \"{{WORLD_SEED}}\" {{ADDITIONAL_ARGS}}
+  Custom Map: exec ./RustDedicated -batchmode -nographics +server.port {{SERVER_PORT}} +server.queryport {{QUERY_PORT}} +server.identity \"{{SERVER_IDENTITY}}\" +server.gamemode \"{{GAMEMODE}}\" +rcon.port {{RCON_PORT}} +rcon.ip 0.0.0.0 +rcon.web true +server.hostname \"{{HOSTNAME}}\" +server.description \"{{DESCRIPTION}}\" +server.url \"{{SERVER_URL}}\" +server.headerimage \"{{SERVER_IMG}}\" +server.logoimage \"{{SERVER_LOGO}}\" +server.maxplayers {{MAX_PLAYERS}} +rcon.password \"{{RCON_PASS}}\" +server.saveinterval {{SAVEINTERVAL}} +app.port {{APP_PORT}} +app.publicip \"{{APP_PUBLIC_IP}}\" +server.tags \"{{SERVER_TAGS}}\" -logfile logs/server.log +server.levelurl \"{{MAP_URL}}\" {{ADDITIONAL_ARGS}}
 force_outgoing_ip: false
 separate_port: false
 features: []
@@ -85,11 +74,9 @@ variables:
 - name: Steam Branch
   name_translations:
     uk: Гілка Steam
-  description: Optional beta branch used during installation. Disable Automatic Updates for beta branches because the runtime
-    updater targets stable.
+  description: Optional beta branch used during installation. The image's own update at start always uses the public branch; for another branch turn Automatic Updates off.
   description_translations:
-    uk: Необов'язкова beta-гілка для встановлення. Для beta-гілок вимкніть автоматичні оновлення, бо runtime-updater оновлює
-      stable.
+    uk: Необов’язкова бета-гілка для встановлення. Власне оновлення образу під час запуску завжди бере публічну гілку; для іншої гілки вимкніть автооновлення.
   order: 3
   env_variable: SRCDS_BETAID
   default_value: ''
@@ -332,7 +319,7 @@ variables:
     uk: Пароль RCON.
   order: 18
   env_variable: RCON_PASS
-  default_value: change-me-now
+  default_value: ''
   user_viewable: true
   user_editable: true
   secret: true
@@ -341,6 +328,7 @@ variables:
   - string
   - min:8
   - max:64
+  - not_in:change-me-now,change-me
 - name: Query Port
   name_translations:
     uk: Query-порт
