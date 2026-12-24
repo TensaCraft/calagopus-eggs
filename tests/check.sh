@@ -102,6 +102,10 @@ def static():
         check(bash_ok(d['scripts']['installation']['content']), f'{name}: install script does not parse')
         for c in d['startup_commands'].values():
             check(not re.search(r'''["'`$;|&<>]''', c), f'{name}: command has quotes or shell characters')
+        if name in JAVA + ['generic-java']:
+            # The panel offers the first image for a new server, and the default versions need the newest Java.
+            javas = [int(image.rsplit('_', 1)[1]) for image in d['docker_images'].values()]
+            check(javas == sorted(javas, reverse=True), f'{name}: the newest Java image is not the first')
         if name in LAUNCHED:
             check(next(iter(d['config']['files']), None) == '.egg/start.sh', f'{name}: launcher is not the first config file')
             check(bash_ok(launcher(d)), f'{name}: launcher does not parse')
@@ -306,7 +310,7 @@ def run(name, assigns):
     env.update(a.split('=', 1) for a in assigns)
     env['STARTUP'] = os.environ.get('CMD') or next(iter(d['startup_commands'].values()))
     images = d['docker_images']
-    image = os.environ.get('IMAGE') or list(images.values())[-1]
+    image = os.environ.get('IMAGE') or list(images.values())[0]  # The one the panel offers for a new server.
     if not keep:
         shutil.rmtree(server, ignore_errors=True)
         os.makedirs(server)

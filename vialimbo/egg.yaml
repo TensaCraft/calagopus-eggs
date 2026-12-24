@@ -228,9 +228,9 @@ separate_port: false
 features:
 - java_version
 docker_images:
-  Java 17: ghcr.io/pterodactyl/yolks:java_17
-  Java 21: ghcr.io/pterodactyl/yolks:java_21
   Java 25: ghcr.io/pterodactyl/yolks:java_25
+  Java 21: ghcr.io/pterodactyl/yolks:java_21
+  Java 17: ghcr.io/pterodactyl/yolks:java_17
 file_denylist: []
 variables:
 - name: Minecraft Version
