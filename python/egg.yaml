@@ -1,0 +1,261 @@
+uuid: 580ba1fe-2f23-43bc-83ab-53eb8a66f52b
+name: Python
+description: Generic Python runtime for applications and bots.
+author: GIGABAIT
+config:
+  files:
+    .egg/start.sh:
+      create_new: true
+      parser: file
+      replace:
+      - match: '#!/bin/bash'
+        insert_new: true
+        update_existing: true
+        if_value: null
+        replace_with: |-
+          #!/bin/bash
+          # Written by the panel before every start; edits made here are lost.
+          # Source: https://github.com/TensaCraft/calagopus-eggs
+          rm -f -- "$0"
+          cd /home/container || exit 1
+
+          log() { printf '[Launcher] %s\n' "$*"; }
+
+          if [[ -d .git && "${AUTO_UPDATE:-0}" == 1 ]]; then
+            log 'Pulling the latest files from Git.'
+            GIT_TERMINAL_PROMPT=0 git pull </dev/null 2>&1 | sed 's#//[^/@]*@#//***@#g'
+            [[ "${PIPESTATUS[0]}" == 0 ]] || log 'git pull failed; starting the files that are already here.'
+          fi
+          if [[ -n "${PY_PACKAGES:-}" ]]; then
+            # Split into separate package names on purpose.
+            read -r -d '' -a packages <<<"${PY_PACKAGES}"
+            pip install -U --prefix .local "${packages[@]}" </dev/null || log 'Installing PY_PACKAGES failed; starting anyway.'
+          fi
+          if [[ -f "/home/container/${REQUIREMENTS_FILE}" ]]; then
+            pip install -U --prefix .local -r "/home/container/${REQUIREMENTS_FILE}" </dev/null || log 'Installing the requirements file failed; starting anyway.'
+          fi
+          log "Starting: $*"
+          exec "$@"
+      - match: ''
+        insert_new: false
+        update_existing: true
+        if_value: null
+        replace_with: ''
+  startup:
+    done:
+    - '[Launcher] Starting:'
+    strip_ansi: false
+  stop:
+    type: signal
+    value: SIGINT
+scripts:
+  installation:
+    container: ghcr.io/pterodactyl/installers:debian
+    entrypoint: bash
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+
+      cd /mnt/server
+      if [[ "${USER_UPLOAD:-0}" == true || "${USER_UPLOAD:-0}" == 1 ]]; then
+        echo 'USER_UPLOAD is on; upload your files yourself.'
+        exit 0
+      fi
+      if [[ -z "${GIT_ADDRESS:-}" ]]; then
+        echo 'No Git address set; upload your files yourself.'
+        exit 0
+      fi
+
+      url="${GIT_ADDRESS}"
+      [[ "${url}" == *.git ]] || url="${url}.git"
+      if [[ -n "${USERNAME:-}${ACCESS_TOKEN:-}" ]]; then
+        url="https://${USERNAME:-}:${ACCESS_TOKEN:-}@$(cut -d/ -f3- <<<"${url}")"
+      fi
+      export GIT_TERMINAL_PROMPT=0
+      git config --global --add safe.directory /mnt/server
+      redact() { sed 's#//[^/@]*@#//***@#g'; }
+
+      # The empty launcher directory must not count as user files.
+      rmdir .egg 2>/dev/null || true
+      if [[ -n "$(ls -A .)" ]]; then
+        echo '/mnt/server is not empty.'
+        if [[ -d .git ]]; then
+          if [[ ! -f .git/config ]]; then
+            echo 'Files found with no git config; not touching them.'
+            exit 10
+          fi
+          if [[ "$(git config --get remote.origin.url)" == "${url}" ]]; then
+            git pull 2>&1 | redact || echo 'git pull failed; keeping the existing files.'
+          fi
+        fi
+      elif [[ -z "${BRANCH:-}" ]]; then
+        git clone -- "${url}" . 2>&1 | redact
+      else
+        git clone --single-branch --branch "${BRANCH}" -- "${url}" . 2>&1 | redact
+      fi
+      echo 'Install complete. Python packages are installed when the server starts.'
+startup_commands:
+  Default: bash .egg/start.sh python /home/container/{{PY_FILE}}
+force_outgoing_ip: false
+separate_port: false
+features: []
+docker_images:
+  Python 3.11: ghcr.io/parkervcp/yolks:python_3.11
+  Python 3.12: ghcr.io/parkervcp/yolks:python_3.12
+  Python 3.13: ghcr.io/parkervcp/yolks:python_3.13
+  Python 3.14: ghcr.io/parkervcp/yolks:python_3.14
+file_denylist: []
+variables:
+- name: Git Access Token
+  name_translations:
+    uk: Токен Git
+  description: |-
+    Password to use with git.
+
+    It's best practice to use a Personal Access Token.
+    https://github.com/settings/tokens
+    https://gitlab.com/-/profile/personal_access_tokens
+  description_translations:
+    uk: Персональний токен доступу для приватного Git-репозиторію.
+  order: 1
+  env_variable: ACCESS_TOKEN
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: true
+  rules:
+  - nullable
+  - string
+- name: Git Branch
+  name_translations:
+    uk: Гілка Git
+  description: |-
+    What branch to pull from github.
+
+    Default is blank to pull the repo default branch
+  description_translations:
+    uk: Гілка репозиторію; порожнє значення використовує стандартну.
+  order: 2
+  env_variable: BRANCH
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+- name: Additional Python packages
+  name_translations:
+    uk: Пакети Python
+  description: |-
+    Install additional python packages.
+
+    Use spaces to separate
+  description_translations:
+    uk: Додаткові пакети Python через пробіл.
+  order: 3
+  env_variable: PY_PACKAGES
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+- name: Git Repo Address
+  name_translations:
+    uk: Адреса Git
+  description: |-
+    Git repo to clone
+
+    I.E. https://github.com/parkervcp/repo_name
+  description_translations:
+    uk: URL Git-репозиторію для клонування.
+  order: 4
+  env_variable: GIT_ADDRESS
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+- name: Auto Update
+  name_translations:
+    uk: Автооновлення
+  description: Pull the latest files on startup when using a GitHub repo.
+  description_translations:
+    uk: Оновлювати файли з Git-репозиторію під час запуску.
+  order: 5
+  env_variable: AUTO_UPDATE
+  default_value: '0'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - boolean
+- name: Git Username
+  name_translations:
+    uk: Користувач Git
+  description: Username to auth with git.
+  description_translations:
+    uk: Ім’я користувача для автентифікації в Git.
+  order: 6
+  env_variable: USERNAME
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+- name: Requirements file
+  name_translations:
+    uk: Файл залежностей
+  description: if there are other requirements files to choose from.
+  description_translations:
+    uk: Файл requirements, який потрібно встановити.
+  order: 7
+  env_variable: REQUIREMENTS_FILE
+  default_value: requirements.txt
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - string
+- name: User Uploaded Files
+  name_translations:
+    uk: Власні файли
+  description: |-
+    Skip all the install stuff if you are letting a user upload files.
+
+    0 = false (default)
+    1 = true
+  description_translations:
+    uk: Пропустити автоматичне встановлення та використовувати завантажені файли.
+  order: 8
+  env_variable: USER_UPLOAD
+  default_value: '0'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - boolean
+- name: App py file
+  name_translations:
+    uk: Файл застосунку
+  description: The file that starts the App.
+  description_translations:
+    uk: Python-файл, який запускає застосунок.
+  order: 9
+  env_variable: PY_FILE
+  default_value: app.py
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - string

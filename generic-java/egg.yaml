@@ -1,0 +1,202 @@
+uuid: ff3d882e-8f96-4a07-a5fb-7dccde168ac8
+name: Generic Java
+description: Runs your own Java application (JAR) on official Pterodactyl Java images.
+author: GIGABAIT
+config:
+  files:
+    .egg/start.sh:
+      create_new: true
+      parser: file
+      replace:
+      - match: '#!/bin/bash'
+        insert_new: true
+        update_existing: true
+        if_value: null
+        replace_with: |-
+          #!/bin/bash
+          # Written by the panel before every start; edits made here are lost.
+          # Source: https://github.com/TensaCraft/calagopus-eggs
+          rm -f -- "$0"
+          cd /home/container || exit 1
+
+          log() { printf '[Launcher] %s\n' "$*"; }
+
+          # >>> server type
+          core_file="${JARFILE}"
+          if [[ ! -s "${core_file}" ]]; then
+            log "ERROR: JAR file '${core_file}' not found. Upload it or change the JAR FILE variable."
+            exit 1
+          fi
+          # <<< server type
+
+          if [[ "${1:-}" == java ]]; then
+            shift
+            opts=(-Dterminal.jline=false -Dterminal.ansi=true)
+            # Aikar's G1GC flags (game servers only).
+            [[ "${JVM_PRESET:-default}" == aikar ]] && opts+=(
+              -XX:+UseG1GC
+              -XX:+ParallelRefProcEnabled
+              -XX:MaxGCPauseMillis=200
+              -XX:+UnlockExperimentalVMOptions
+              -XX:+DisableExplicitGC
+              -XX:+AlwaysPreTouch
+              -XX:G1NewSizePercent=30
+              -XX:G1MaxNewSizePercent=40
+              -XX:G1HeapRegionSize=8M
+              -XX:G1ReservePercent=20
+              -XX:G1HeapWastePercent=5
+              -XX:G1MixedGCCountTarget=4
+              -XX:InitiatingHeapOccupancyPercent=15
+              -XX:G1MixedGCLiveThresholdPercent=90
+              -XX:G1RSetUpdatingPauseTimePercent=5
+              -XX:SurvivorRatio=32
+              -XX:+PerfDisableSharedMem
+              -XX:MaxTenuringThreshold=1
+              -Dusing.aikars.flags=https://mcflags.emc.gs
+              -Daikars.new.flags=true
+            )
+            if [[ "${SERVER_MEMORY:-0}" =~ ^[1-9][0-9]*$ ]]; then
+              log "Memory limit ${SERVER_MEMORY} MB, Java heap up to ${HEAP_PERCENT}%."
+            else
+              # Without a limit the percentage would count from the whole host.
+              opts+=("-Xmx${HEAP_MAX_MB}M")
+              log "No memory limit; Java heap capped at ${HEAP_MAX_MB} MB."
+            fi
+            set -- java "${opts[@]}" "$@"
+          fi
+          log "Starting: $*"
+          exec "$@"
+      - match: ''
+        insert_new: false
+        update_existing: true
+        if_value: null
+        replace_with: ''
+  startup:
+    done:
+    - '[Launcher] Starting:'
+    strip_ansi: false
+  stop:
+    type: signal
+    value: SIGINT
+scripts:
+  installation:
+    container: ghcr.io/pterodactyl/installers:debian
+    entrypoint: bash
+    content: |
+      #!/bin/bash
+      cd /mnt/server
+      echo 'Upload your JAR file, then set its name in the JAR FILE variable.'
+startup_commands:
+  Default: bash .egg/start.sh java -Xms{{HEAP_START_MB}}M -XX:MaxRAMPercentage={{HEAP_PERCENT}}.0 {{JVM_EXTRA_ARGS}} -jar {{JARFILE}} {{APP_ARGS}}
+force_outgoing_ip: false
+separate_port: false
+features: []
+docker_images:
+  Java 8: ghcr.io/pterodactyl/yolks:java_8
+  Java 11: ghcr.io/pterodactyl/yolks:java_11
+  Java 16: ghcr.io/pterodactyl/yolks:java_16
+  Java 17: ghcr.io/pterodactyl/yolks:java_17
+  Java 19: ghcr.io/pterodactyl/yolks:java_19
+  Java 21: ghcr.io/pterodactyl/yolks:java_21
+  Java 25: ghcr.io/pterodactyl/yolks:java_25
+file_denylist: []
+variables:
+- name: JAR FILE
+  name_translations:
+    uk: Файл JAR
+  description: JAR file that starts the application.
+  description_translations:
+    uk: JAR-файл, який запускає сервер.
+  order: 1
+  env_variable: JARFILE
+  default_value: server.jar
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - string
+  - max:50
+- name: Application Arguments
+  name_translations:
+    uk: Аргументи застосунку
+  description: Arguments passed to the application after the JAR file, separated by spaces; quotes are not interpreted.
+  description_translations:
+    uk: Аргументи застосунку після JAR-файлу, через пробіл; лапки не обробляються.
+  order: 2
+  env_variable: APP_ARGS
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+  - max:1024
+- name: Java Heap Percent
+  name_translations:
+    uk: Частка пам’яті під купу Java, %
+  description: Share of the server memory limit that the Java heap may use; the rest is left for Java itself and native memory. Used only when the server has a memory limit.
+  description_translations:
+    uk: Яку частку ліміту пам’яті сервера може зайняти купа Java; решта лишається для самої Java та нативної пам’яті. Діє лише для серверів із лімітом пам’яті.
+  order: 3
+  env_variable: HEAP_PERCENT
+  default_value: '75'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:25
+  - max:90
+- name: Initial Java Heap (MB)
+  name_translations:
+    uk: Початкова купа Java (МБ)
+  description: Heap that Java reserves right at the start (-Xms).
+  description_translations:
+    uk: Скільки купи Java резервує одразу під час запуску (-Xms).
+  order: 4
+  env_variable: HEAP_START_MB
+  default_value: '128'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:64
+  - max:65536
+- name: Java Heap Without Limit (MB)
+  name_translations:
+    uk: Купа Java без ліміту (МБ)
+  description: Maximum Java heap, applies only to servers without a memory limit. Servers with a limit use the heap percentage.
+  description_translations:
+    uk: Максимальна купа Java, діє лише для серверів без ліміту пам’яті. Сервери з лімітом використовують частку у відсотках.
+  order: 5
+  env_variable: HEAP_MAX_MB
+  default_value: '4096'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - integer
+  - min:256
+  - max:262144
+- name: Extra JVM Arguments
+  name_translations:
+    uk: Додаткові аргументи JVM
+  description: Extra Java options placed before -jar, separated by spaces; quotes are not interpreted. Your own -Xmx overrides the heap settings.
+  description_translations:
+    uk: Додаткові параметри Java перед -jar, через пробіл; лапки не обробляються. Власний -Xmx має перевагу над налаштуваннями купи.
+  order: 6
+  env_variable: JVM_EXTRA_ARGS
+  default_value: ''
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - nullable
+  - string
+  - max:1024
