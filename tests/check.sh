@@ -4,7 +4,9 @@
 #
 # Run options (environment): IMAGE=<docker image>  KEEP=1 (reuse the server dir, no install)
 #   NETWORK=none  ENTRY=eval (entrypoint that evals the parsed command)  STARTS=2  TIMEOUT=600
-#   LIMIT=2048 (SERVER_MEMORY, 0 = unlimited)  CMD=<startup command>
+#   LIMIT=2048 (SERVER_MEMORY, 0 = unlimited)  CMD=<startup command>  STOP_TIMEOUT=120
+# A start passes only if it reaches "done", exits after the egg's stop without being killed,
+# and logs no "Update failed".
 # The run part needs PyYAML and docker, uses one memory-limited container at a time and writes under .work/.
 cd "$(dirname "$0")/.." || exit 1
 exec python3 - "$@" <<'PY'
@@ -14,6 +16,14 @@ import yaml
 JAVA = ['fabric', 'forge', 'minecraft-java', 'neoforge', 'quilt', 'velocity', 'vialimbo', 'youer']
 LAUNCHED = JAVA + ['generic-java', 'python']
 TAIL = 'if [[ "${1:-}" == java ]]; then'
+BUILT_IN = {'SERVER_IP', 'SERVER_PORT', 'SERVER_MEMORY', 'server.build.default.port'}
+STOP = {'rust': ('command', 'quit'), 'velocity': ('command', 'end'), 'generic-java': ('signal', 'SIGINT'), 'python': ('signal', 'SIGINT')}
+# Rule names the panel's rule-validator knows; it silently drops a variable with any other on import.
+RULES = set("""accepted accepted_if alpha alpha_dash alpha_num ascii between boolean confirmed date date_format declined
+declined_if different digits digits_between doesnt_start_with doesnt_end_with ends_with exclude exclude_if exclude_unless
+exclude_with exclude_without gt gte hex_color in integer int ip ipv4 ipv6 json lt lte lowercase mac_address max max_digits
+min min_digits multiple_of not_in not_regex nullable numeric num regex required required_if required_if_accepted
+required_if_declined same size starts_with string str timezone uppercase url uuid""".split())
 eggs = {os.path.dirname(f): yaml.safe_load(open(f)) for f in sorted(glob.glob('*/egg.yaml'))}
 
 
@@ -45,6 +55,10 @@ def static():
             for field in ('name', 'description'):
                 check(v.get(field) and v.get(field + '_translations', {}).get('uk'), f'{name}: {env} lacks {field} or its uk translation')
             check('change-me' not in str(v['default_value']), f'{name}: {env} has a change-me default')
+            for rule in v['rules']:
+                check(rule.split(':')[0] in RULES, f'{name}: {env} has an unknown rule {rule}')
+        stop = (d['config']['stop']['type'], d['config']['stop']['value'])
+        check(stop == STOP.get(name, ('command', 'stop')), f'{name}: unexpected stop {stop}')
         used = []
         for c in d['startup_commands'].values():
             used += re.findall(r'\{\{\s*(.*?)\s*\}\}', c)
@@ -52,13 +66,11 @@ def static():
             for r in f['replace']:
                 used += re.findall(r'\{\{\s*(.*?)\s*\}\}', str(r['replace_with']))
         for u in used:
-            if u.startswith('server.') or u.startswith('SERVER_') and u not in envs and u != 'SERVER_JARFILE':
-                continue
-            check(u.removeprefix('env.') in envs, f'{name}: {{{{{u}}}}} has no variable')
+            check(u in BUILT_IN or u.removeprefix('env.') in envs, f'{name}: {{{{{u}}}}} has no variable')
         check(bash_ok(d['scripts']['installation']['content']), f'{name}: install script does not parse')
         if name != 'rust':
             for c in d['startup_commands'].values():
-                check(not re.search(r'''["'$;|]''', c), f'{name}: command has quotes, $, ; or |')
+                check(not re.search(r'''["'`$;|&<>]''', c), f'{name}: command has quotes or shell characters')
         if name in LAUNCHED:
             check(next(iter(d['config']['files']), None) == '.egg/start.sh', f'{name}: launcher is not the first config file')
             check(bash_ok(launcher(d)), f'{name}: launcher does not parse')
@@ -169,7 +181,7 @@ EVAL_ENTRY = ('cd /home/container || exit 1; PARSED=$(echo "${STARTUP}" | sed -e
 
 
 def boot(d, server, env, image, log):
-    """Start once; send the egg's stop when it reports done. Returns (reached done, exit code, output)."""
+    """Start once; send the egg's stop when it reports done. Returns (reached done, exit code, output, problem)."""
     apply_config(d, server, env)
     chown(server)
     extra, args = [], []
@@ -178,8 +190,15 @@ def boot(d, server, env, image, log):
     p = subprocess.Popen(docker(image, server, env, args, network=os.environ.get('NETWORK'), extra=extra),
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     done_marks = d['config']['startup']['done']
-    timer = threading.Timer(float(os.environ.get('TIMEOUT', 600)), lambda: subprocess.run(['docker', 'kill', 'eggcheck'], capture_output=True))
-    timer.start()
+    problem = []
+
+    def kill(why):
+        if p.poll() is None:
+            problem.append(why)
+            subprocess.run(['docker', 'kill', 'eggcheck'], capture_output=True)
+
+    timers = [threading.Timer(float(os.environ.get('TIMEOUT', 600)), kill, ['timed out'])]
+    timers[0].start()
     out, done = [], False
     for raw in p.stdout:
         line = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]', '', raw.decode(errors='replace'))
@@ -189,6 +208,10 @@ def boot(d, server, env, image, log):
         if not done and any(m in line for m in done_marks):
             done = True
             time.sleep(3)
+            if p.poll() is not None:
+                problem.append('exited before the stop was sent')
+            timers.append(threading.Timer(float(os.environ.get('STOP_TIMEOUT', 120)), kill, ['did not stop after the stop command']))
+            timers[-1].start()
             stop = d['config']['stop']
             try:
                 if stop['type'] == 'command':
@@ -199,8 +222,12 @@ def boot(d, server, env, image, log):
             except BrokenPipeError:
                 pass
     code = p.wait()
-    timer.cancel()
-    return done, code, ''.join(out)
+    for timer in timers:
+        timer.cancel()
+    out = ''.join(out)
+    if 'Update failed' in out:
+        problem.append('the update failed')
+    return done, code, out, ', '.join(problem)
 
 
 def run(name, assigns):
@@ -223,12 +250,13 @@ def run(name, assigns):
     os.makedirs('.work/logs', exist_ok=True)
     for i in range(int(os.environ.get('STARTS', 2))):
         with open(f'.work/logs/{os.path.basename(server)}.{i}.log', 'w') as log:
-            done, code, out = boot(d, server, env, image, log)
-        print(f'--- start {i + 1} of {name} on {image}: done={done} exit={code}')
+            done, code, out, problem = boot(d, server, env, image, log)
+        verdict = problem or ('ok' if done else 'never reported done')
+        print(f'--- start {i + 1} of {name} on {image}: done={done} exit={code} -> {verdict}')
         keys = re.compile(r'\[Launcher\]|Done \(|For help|listening on|Picked up|ERROR|curl:|FAILED|: OK$|Stopping|Closing|Shutting|rror:')
         hits = [l.rstrip()[:220] for l in out.splitlines() if keys.search(l)]
         print('\n'.join(hits[:30]))
-        ok = ok and done
+        ok = ok and done and not problem
     return ok
 
 
