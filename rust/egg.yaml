@@ -90,9 +90,9 @@ variables:
 - name: Server Name
   name_translations:
     uk: Назва сервера
-  description: Name displayed in the Rust server list.
+  description: 'Name displayed in the Rust server list. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Назва у списку серверів Rust.
+    uk: 'Назва у списку серверів Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 4
   env_variable: HOSTNAME
   default_value: A Rust Server
@@ -106,9 +106,9 @@ variables:
 - name: Description
   name_translations:
     uk: Опис
-  description: Description displayed in the Rust server list.
+  description: 'Description displayed in the Rust server list. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Опис у списку серверів Rust.
+    uk: 'Опис у списку серверів Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 5
   env_variable: DESCRIPTION
   default_value: ''
@@ -122,9 +122,9 @@ variables:
 - name: Website URL
   name_translations:
     uk: URL сайту
-  description: Optional server website URL.
+  description: 'Optional server website URL. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Необов'язковий URL сайту сервера.
+    uk: 'Необов''язковий URL сайту сервера. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 6
   env_variable: SERVER_URL
   default_value: ''
@@ -137,9 +137,9 @@ variables:
 - name: Header Image
   name_translations:
     uk: Зображення заголовка
-  description: Optional direct URL to the server header image.
+  description: 'Optional direct URL to the server header image. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Необов'язковий прямий URL зображення сервера.
+    uk: 'Необов''язковий прямий URL зображення сервера. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 7
   env_variable: SERVER_IMG
   default_value: ''
@@ -152,9 +152,9 @@ variables:
 - name: Logo Image
   name_translations:
     uk: Логотип
-  description: Optional direct URL to the server logo.
+  description: 'Optional direct URL to the server logo. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Необов'язковий прямий URL логотипа сервера.
+    uk: 'Необов''язковий прямий URL логотипа сервера. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 8
   env_variable: SERVER_LOGO
   default_value: ''
@@ -167,9 +167,9 @@ variables:
 - name: Server Tags
   name_translations:
     uk: Теги сервера
-  description: Comma-separated Rust browser tags.
+  description: 'Comma-separated Rust browser tags. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Теги браузера Rust через кому.
+    uk: 'Теги браузера Rust через кому. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 9
   env_variable: SERVER_TAGS
   default_value: ''
@@ -200,9 +200,9 @@ variables:
 - name: Game Mode
   name_translations:
     uk: Режим гри
-  description: Rust game mode.
+  description: 'Rust game mode. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Режим гри Rust.
+    uk: 'Режим гри Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 11
   env_variable: GAMEMODE
   default_value: vanilla
@@ -216,9 +216,9 @@ variables:
 - name: Level
   name_translations:
     uk: Тип карти
-  description: Rust level generator.
+  description: 'Rust level generator. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Генератор карти Rust.
+    uk: 'Генератор карти Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 12
   env_variable: LEVEL
   default_value: Procedural Map
@@ -266,9 +266,9 @@ variables:
 - name: World Seed
   name_translations:
     uk: Seed світу
-  description: Procedural map seed.
+  description: 'Procedural map seed. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Seed процедурної карти.
+    uk: 'Seed процедурної карти. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 15
   env_variable: WORLD_SEED
   default_value: '0'
@@ -282,9 +282,9 @@ variables:
 - name: Custom Map URL
   name_translations:
     uk: URL власної карти
-  description: Direct URL required by the Custom Map startup profile.
+  description: 'Direct URL required by the Custom Map startup profile. The image passes this through a shell: avoid $ ` " \ characters.'
   description_translations:
-    uk: Прямий URL, обов'язковий для профілю запуску Custom Map.
+    uk: 'Прямий URL, обов''язковий для профілю запуску Custom Map. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
   order: 16
   env_variable: MAP_URL
   default_value: ''
@@ -314,9 +314,9 @@ variables:
 - name: RCON Password
   name_translations:
     uk: Пароль RCON
-  description: RCON password.
+  description: RCON password. Letters, digits, - and _ only.
   description_translations:
-    uk: Пароль RCON.
+    uk: Пароль RCON. Лише літери, цифри, - та _.
   order: 18
   env_variable: RCON_PASS
   default_value: ''
@@ -328,6 +328,7 @@ variables:
   - string
   - min:8
   - max:64
+  - alpha_dash
   - not_in:change-me-now,change-me
 - name: Query Port
   name_translations:
@@ -398,9 +399,9 @@ variables:
 - name: Additional Arguments
   name_translations:
     uk: Додаткові аргументи
-  description: Advanced RustDedicated arguments.
+  description: 'Advanced RustDedicated arguments. The image passes this through a shell: $ and ` are interpreted.'
   description_translations:
-    uk: Додаткові аргументи RustDedicated.
+    uk: 'Додаткові аргументи RustDedicated. Образ передає це значення через оболонку: $ та ` інтерпретуються.'
   order: 23
   env_variable: ADDITIONAL_ARGS
   default_value: ''
