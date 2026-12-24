@@ -4,6 +4,7 @@
 #
 # Run options (environment): IMAGE=<docker image>  KEEP=1 (reuse the server dir, no install)
 #   NETWORK=none  ENTRY=eval (entrypoint that evals the parsed command)  STARTS=2  TIMEOUT=600
+#   RESTORE=1 (one more start without the files .pteroignore keeps out of backups; off for rust)
 #   LIMIT=2048 (SERVER_MEMORY, 0 = unlimited)  CMD=<startup command>  STOP_TIMEOUT=120
 #   MEMORY=2g and CPUS=2 (container limits)  RUN_DIR=.work/run (where the server folders go)
 #   --run rust first checks the launcher against a stub server (STUB_ONLY=1 stops there); the real
@@ -13,7 +14,7 @@
 # The run part needs PyYAML and docker, uses one memory-limited container at a time and writes under .work/.
 cd "$(dirname "$0")/.." || exit 1
 exec python3 - "$@" <<'PY'
-import glob, io, os, re, shutil, subprocess, sys, tarfile, threading, time, zipfile
+import glob, io, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, zipfile
 import yaml
 
 JAVA = ['fabric', 'forge', 'minecraft-java', 'neoforge', 'quilt', 'velocity', 'vialimbo', 'youer']
@@ -235,6 +236,19 @@ def boot(d, server, env, image, log):
     return done, code, out, ', '.join(problem)
 
 
+def restored(server):
+    """Leave what a restored backup has: delete everything .pteroignore names (Wings uses the same gitignore rules)."""
+    with tempfile.TemporaryDirectory() as git:
+        call = ['git', f'--git-dir={git}', f'--work-tree={server}']
+        subprocess.run([*call, 'init', '-q'], check=True)
+        out = subprocess.run([*call, 'ls-files', '-oiz', f'--exclude-from={os.path.abspath(server)}/.pteroignore'],
+                             check=True, capture_output=True, text=True).stdout
+    files = [f for f in out.split('\0') if f]
+    for f in files:
+        os.remove(os.path.join(server, f))
+    return len(files)
+
+
 def run(name, assigns):
     d = eggs[name]
     server = os.path.join(RUN_DIR, os.environ.get('DIRNAME', name))
@@ -256,7 +270,11 @@ def run(name, assigns):
         open(server + '/eula.txt', 'w').write('eula=true\n')
     ok = True
     os.makedirs('.work/logs', exist_ok=True)
-    for i in range(int(os.environ.get('STARTS', 2))):
+    starts = int(os.environ.get('STARTS', 2))
+    restore = os.environ.get('RESTORE', '0' if name == 'rust' else '1') == '1'
+    for i in range(starts + restore):
+        if i == starts:
+            print(f'--- {restored(server)} files left out of backups are gone, as after a restore')
         with open(f'.work/logs/{os.path.basename(server)}.{i}.log', 'w') as log:
             done, code, out, problem = boot(d, server, env, image, log)
         verdict = problem or ('ok' if done else 'never reported done')
