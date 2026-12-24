@@ -42,10 +42,11 @@ config:
           # Paths left out of backups (gitignore rules). Edit freely; empty the file to back up everything.
           /.egg
           /.cache
-          # packages, installed again at the start
-          /.local
+          # packages, installed again at the start; the rest of .local can hold an application's own data
+          /.local/lib
+          /.local/bin
+          /.local/include
           __pycache__
-          *.pyc
           *.log
           *.tmp
           END

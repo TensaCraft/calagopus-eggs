@@ -112,7 +112,7 @@ config:
           *.log
           *.tmp
           *.hprof
-          /bluemap/web
+          /bluemap/web/maps
           /dynmap/web/tiles
           END
           # <<< server type

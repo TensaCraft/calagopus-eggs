@@ -122,8 +122,8 @@ config:
           /plugins/CMILib/FileBackups
           /plugins/DiscordSRV/discord-console-logs
           # maps for the browser, drawn again from the world
-          /plugins/BlueMap/web
-          /bluemap/web
+          /plugins/BlueMap/web/maps
+          /bluemap/web/maps
           /plugins/dynmap/web/tiles
           /dynmap/web/tiles
           END

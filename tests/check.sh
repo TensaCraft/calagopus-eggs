@@ -30,6 +30,33 @@ exclude_with exclude_without gt gte hex_color in integer int ip ipv4 ipv6 json l
 min min_digits multiple_of not_in not_regex nullable numeric num regex required required_if required_if_accepted
 required_if_declined same size starts_with string str timezone uppercase url uuid""".split())
 eggs = {os.path.dirname(f): yaml.safe_load(open(f)) for f in sorted(glob.glob('*/egg.yaml'))}
+# Per egg: files a backup must keep, and files it must leave out.
+WORLD = ['world/level.dat', 'world/region/r.0.0.mca', 'server.properties', 'ops.json', '.egg-version', 'bluemap/web/assets/icon.png']
+PLUGINS = ['plugins/Shop.jar', 'plugins/Shop/config.yml', 'plugins/Shop/data.db', 'plugins/BlueMap/web/assets/icon.png']
+MODS = ['mods/a.jar', 'config/a.toml']
+JUNK = ['logs/latest.log', 'crash-reports/a.txt', '.egg/jq-1.8.2-amd64', 'a.hprof']
+TILES = ['bluemap/web/maps/world/tiles/a.prbm', 'dynmap/web/tiles/world/a.png']
+BACKUP = {
+    'minecraft-java': (WORLD + PLUGINS + ['server.jar'], JUNK + TILES + ['libraries/a.jar', 'versions/1/a.jar', 'plugins/Shop/logs/a.txt']),
+    'youer': (WORLD + PLUGINS + MODS + ['youer.jar', 'libraries/a.jar'], JUNK + TILES + ['plugins/Shop/logs/a.txt']),
+    'fabric': (WORLD + MODS + ['fabric-server.jar'], JUNK + TILES + ['libraries/a.jar', '.fabric/server/a.jar']),
+    'forge': (WORLD + MODS + ['libraries/a.jar', 'unix_args.txt'], JUNK + TILES),
+    'neoforge': (WORLD + MODS + ['libraries/a.jar', 'unix_args.txt'], JUNK + TILES),
+    'quilt': (WORLD + MODS + ['libraries/a.jar', 'quilt-server-launch.jar', 'server.jar'], JUNK + TILES),
+    'velocity': (['velocity.toml', 'forwarding.secret', 'velocity.jar', '.egg-version'] + PLUGINS[:3], JUNK + ['plugins/Shop/logs/a.txt']),
+    'vialimbo': (['server.properties', 'limbo.jar', 'plugins/ViaLimbo.jar', 'spawn.schem', '.egg-version'], JUNK),
+    'generic-java': (['server.jar', 'config.yml', 'data/a.db'], JUNK),
+    'python': (['app.py', 'requirements.txt', '.git/config', 'data/a.db', 'cogs/a.pyc', '.config/app/a.json',
+                '.local/share/Red-DiscordBot/data/bot/core/settings.json'],
+               ['.egg/a', 'a.log', 'cogs/__pycache__/a.cpython-313.pyc', '.local/lib/python3.13/site-packages/a.py', '.local/bin/pip']),
+    'rust': (['carbon/plugins/a.cs', 'carbon/data/a.json', 'oxide/plugins/a.cs', 'oxide/data/a.json', 'oxide/.oxide/Oxide.Ext.Own.dll',
+              'HarmonyMods/a.dll', 'server/rust/proceduralmap.1000.1.291.sav', 'server/rust/player.blueprints.5.db',
+              'server/rust/cfg/server.cfg', 'RustDedicated_Data/Managed/Oxide.Ext.Own.dll'],
+             ['RustDedicated', 'Bundles/a.bundle', 'data/content/a', 'bin/linux-x64/RustDedicated', 'preload/Carbon.Ferrite.dll',
+              'RustDedicated_Data/Managed/Assembly-CSharp.dll', 'RustDedicated_Data/Plugins/x86_64/a.so', 'libdoorstop.so',
+              'steamapps/appmanifest_258550.acf', 'steamcmd/steamcmd.sh', '.egg-version', '.egg/steamcmd.log', 'logs/a.log',
+              'server/rust/a.navmesh']),
+}
 
 
 def launcher(d):
@@ -97,6 +124,19 @@ def static():
     check(len({head(n) for n in LAUNCHED}) == 1, 'the launcher header differs')
     jq = {m.group(0) for n in JAVA if (m := re.search(r'^install_jq\(\) \{.*?^\}', launcher(eggs[n]), re.M | re.S))}
     check(len(jq) == 1, 'install_jq differs between eggs')
+
+    # The starting .pteroignore: what only the owner has stays in backups, what the server gets again does not.
+    for name, d in eggs.items():
+        rules = re.search(r"cat > \.pteroignore <<'END'\n(.*?\n)END\n", launcher(d), re.S)
+        check(rules, f'{name}: the launcher writes no .pteroignore')
+        kept, dropped = BACKUP[name]
+        with tempfile.TemporaryDirectory() as server:
+            for path in kept + dropped + ['.pteroignore']:
+                os.makedirs(os.path.dirname(f'{server}/{path}'), exist_ok=True)
+                open(f'{server}/{path}', 'w').write(rules.group(1) if rules and path == '.pteroignore' else 'x')
+            out = set(left_out(server))
+        check(not out & set(kept), f'{name}: backups would lose {sorted(out & set(kept))}')
+        check(set(dropped) <= out, f'{name}: backups would still hold {sorted(set(dropped) - out)}')
 
     for msg in bad:
         print('FAIL', msg)
@@ -236,14 +276,19 @@ def boot(d, server, env, image, log):
     return done, code, out, ', '.join(problem)
 
 
-def restored(server):
-    """Leave what a restored backup has: delete everything .pteroignore names (Wings uses the same gitignore rules)."""
+def left_out(server):
+    """The files .pteroignore keeps out of a backup (Wings uses the same gitignore rules)."""
     with tempfile.TemporaryDirectory() as git:
         call = ['git', f'--git-dir={git}', f'--work-tree={server}']
         subprocess.run([*call, 'init', '-q'], check=True)
         out = subprocess.run([*call, 'ls-files', '-oiz', f'--exclude-from={os.path.abspath(server)}/.pteroignore'],
                              check=True, capture_output=True, text=True).stdout
-    files = [f for f in out.split('\0') if f]
+    return [f for f in out.split('\0') if f]
+
+
+def restored(server):
+    """Leave what a restored backup has: delete everything .pteroignore names."""
+    files = left_out(server)
     for f in files:
         os.remove(os.path.join(server, f))
     return len(files)
