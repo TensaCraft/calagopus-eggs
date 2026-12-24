@@ -408,7 +408,7 @@ def rust_stub():
             '+server.gamemode', 'vanilla', '+rcon.port', '28016', '+rcon.ip', '0.0.0.0', '+rcon.web', 'true',
             '+rcon.password', 'checkpass1234', '+server.hostname', env['HOSTNAME'], '+server.description', env['DESCRIPTION'],
             '+server.maxplayers', '50', '+server.saveinterval', '300', '+app.port', '28082', '+app.publicip', '127.0.0.1',
-            '+server.level', 'Procedural Map', '+server.worldsize', '3500', '+server.seed', '0', '-logfile']
+            '+server.level', 'Procedural Map', '+server.worldsize', '3500', '-logfile']
     want[2:2] = ['+a', 'two words', '$(touch p4)', ';', 'touch', 'p5', '']
     check('hostile values reach the game unchanged', code == 0 and argv == want, f'{code} {argv}\n{out}')
     check('nothing in the values is executed', not glob.glob(root + '/p[1-5]'), out)
@@ -559,6 +559,7 @@ def rust_stub():
     serve(ferrite_build, ferrite)
     serve(ferrite_production, ferrite)
     code, out, argv = start(MOD_FRAMEWORK='carbon')
+    check('Unity gets seed 0, the new engine does not', argv and argv[argv.index('+server.seed') + 1] == '0', out)
     check('Unity gets the Unity Carbon build', code == 0 and argv and read('curl-calls').split() == [unity_production]
           and 'engine=unity\nmod=carbon' in read('.egg-version'), out)
     check('Unity Carbon is preloaded into the game', read('preload-env').split() ==

@@ -306,8 +306,10 @@ config:
             else
               arg +server.level "${LEVEL:-}"
               arg +server.worldsize "${WORLD_SIZE:-}"
-              # Always passed: with no seed at all the game builds another map than with 0.
-              arg +server.seed "${WORLD_SEED:-0}"
+              # Seed 0 keeps one map on Unity, but on Ferrite it is a new map at every start; without a seed Ferrite keeps one.
+              if [[ "${WORLD_SEED:-0}" != 0 || "${engine}" == unity ]]; then
+                arg +server.seed "${WORLD_SEED:-0}"
+              fi
               map="${LEVEL:-} ${WORLD_SIZE:-}, seed ${WORLD_SEED:-0}"
             fi
 
@@ -651,9 +653,9 @@ variables:
 - name: World Seed
   name_translations:
     uk: Seed світу
-  description: Procedural map seed. With 0 the game picks one itself and keeps it.
+  description: Procedural map seed. With 0 the game uses its own fixed one; set a number to choose the map.
   description_translations:
-    uk: Seed процедурної карти. З 0 гра обирає його сама й далі не змінює.
+    uk: Seed процедурної карти. З 0 гра бере власний сталий seed; щоб обрати карту, вкажіть число.
   order: 17
   env_variable: WORLD_SEED
   default_value: '0'
