@@ -237,7 +237,9 @@ config:
             fi
             rm -rf .egg/mod
 
-            args=(-batchmode -nographics)
+            # The game keeps the first value of a repeated name, so what the owner or RustWipe wrote goes first:
+            # the arguments of the startup command, then ADDITIONAL_ARGS, then the variables.
+            args=(-batchmode -nographics "${passed[@]}" "${extra[@]}")
             # An empty setting is left out, so server.cfg applies.
             arg() { [[ -z "${2:-}" ]] || args+=("$1" "$2"); }
             arg +server.port "${SERVER_PORT:-}"
@@ -266,8 +268,6 @@ config:
               [[ "${WORLD_SEED:-0}" == 0 ]] || arg +server.seed "${WORLD_SEED}"
               map="${LEVEL:-} ${WORLD_SIZE:-}, seed ${WORLD_SEED:-0}"
             fi
-            # Last, so that a value from the startup command wins over the variables.
-            args+=("${extra[@]}" "${passed[@]}")
 
             mkdir -p logs
             # tee ignores the stop signals, so the last lines of a stop are kept.

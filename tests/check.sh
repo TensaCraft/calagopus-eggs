@@ -5,9 +5,9 @@
 # Run options (environment): IMAGE=<docker image>  KEEP=1 (reuse the server dir, no install)
 #   NETWORK=none  ENTRY=eval (entrypoint that evals the parsed command)  STARTS=2  TIMEOUT=600
 #   LIMIT=2048 (SERVER_MEMORY, 0 = unlimited)  CMD=<startup command>  STOP_TIMEOUT=120
-#   MEMORY=2g and CPUS=2 (container limits)
+#   MEMORY=2g and CPUS=2 (container limits)  RUN_DIR=.work/run (where the server folders go)
 #   --run rust first checks the launcher against a stub server (STUB_ONLY=1 stops there); the real
-#   install and boot after it download the whole game and need MEMORY=6g.
+#   install and boot after it download the whole game and run it with MEMORY=6g.
 # A start passes only if it reaches "done", exits after the egg's stop without being killed,
 # and logs no "Update failed".
 # The run part needs PyYAML and docker, uses one memory-limited container at a time and writes under .work/.
@@ -22,6 +22,7 @@ TAIL = 'if [[ "${1:-}" == java ]]; then'
 BUILT_IN = {'SERVER_IP', 'SERVER_PORT', 'SERVER_MEMORY', 'server.build.default.port'}
 STOP = {'rust': ('command', 'quit'), 'velocity': ('command', 'end'), 'generic-java': ('signal', 'SIGINT'), 'python': ('signal', 'SIGINT')}
 # Rule names the panel's rule-validator knows; it silently drops a variable with any other on import.
+RUN_DIR = os.environ.get('RUN_DIR', '.work/run')
 RULES = set("""accepted accepted_if alpha alpha_dash alpha_num ascii between boolean confirmed date date_format declined
 declined_if different digits digits_between doesnt_start_with doesnt_end_with ends_with exclude exclude_if exclude_unless
 exclude_with exclude_without gt gte hex_color in integer int ip ipv4 ipv6 json lt lte lowercase mac_address max max_digits
@@ -236,10 +237,13 @@ def boot(d, server, env, image, log):
 
 def run(name, assigns):
     d = eggs[name]
-    server = os.path.join('.work/run', os.environ.get('DIRNAME', name))
+    server = os.path.join(RUN_DIR, os.environ.get('DIRNAME', name))
     keep = os.environ.get('KEEP') == '1'
     env = {v['env_variable']: str(v['default_value'] or '') for v in d['variables']}
     env.update(SERVER_PORT='25565', SERVER_MEMORY=os.environ.get('LIMIT', '2048'), SERVER_IP='0.0.0.0', TZ='UTC')
+    if name == 'rust':  # The real game needs more memory, and the launcher a password.
+        env['RCON_PASS'] = 'checkpass1234'
+        os.environ.setdefault('MEMORY', '6g')
     env.update(a.split('=', 1) for a in assigns)
     env['STARTUP'] = os.environ.get('CMD') or next(iter(d['startup_commands'].values()))
     images = d['docker_images']
@@ -268,7 +272,7 @@ def run(name, assigns):
 # engine) and a stub SteamCMD. Only the Carbon cases use the network.
 def rust_stub():
     d = eggs['rust']
-    root = '.work/run/rust-stub'
+    root = os.path.join(RUN_DIR, 'rust-stub')
     image = d['docker_images']['Rust']
     base = {v['env_variable']: str(v['default_value']) for v in d['variables']}
     base.update(STARTUP=d['startup_commands']['Default'], SERVER_PORT='28015', RCON_PASS='checkpass1234',
@@ -317,8 +321,8 @@ def rust_stub():
             '+server.gamemode', 'vanilla', '+rcon.port', '28016', '+rcon.ip', '0.0.0.0', '+rcon.web', 'true',
             '+rcon.password', 'checkpass1234', '+server.hostname', env['HOSTNAME'], '+server.description', env['DESCRIPTION'],
             '+server.maxplayers', '50', '+server.saveinterval', '300', '+app.port', '28082', '+app.publicip', '127.0.0.1',
-            '+server.level', 'Procedural Map', '+server.worldsize', '3500', '+a', 'two words', '$(touch p4)', ';', 'touch',
-            'p5', '', '-logfile']
+            '+server.level', 'Procedural Map', '+server.worldsize', '3500', '-logfile']
+    want[2:2] = ['+a', 'two words', '$(touch p4)', ';', 'touch', 'p5', '']
     check('hostile values reach the game unchanged', code == 0 and argv == want, f'{code} {argv}\n{out}')
     check('nothing in the values is executed', not glob.glob(root + '/p[1-5]'), out)
     logs = ''.join(open(f).read() for f in glob.glob(root + '/logs/*.log'))
@@ -332,10 +336,11 @@ def rust_stub():
     check('a FRAMEWORK other than egg is warned about', code == 0 and 'WARNING: FRAMEWORK is not "egg"' in out, out)
     # RustWipe appends convars to the Default command, with quotes only around values with spaces.
     # The image's "eval echo" drops those quotes, so such a value arrives as separate words.
-    code, out, argv = start(STARTUP=base['STARTUP'] + ' +server.pve true +server.motd "two words"', ADDITIONAL_ARGS='+a b')
-    want = ['+a', 'b', '+server.pve', 'true', '+server.motd', 'two', 'words', '-logfile']
-    check('arguments of the startup command come last and are printed',
-          code == 0 and argv and argv[-8:] == want and ' '.join(want) in out, f'{argv}\n{out}')
+    # The game keeps the first value of a repeated name.
+    code, out, argv = start(STARTUP=base['STARTUP'] + ' +server.maxplayers 7 +server.motd "two words"', ADDITIONAL_ARGS='+a b')
+    want = ['-batchmode', '-nographics', '+server.maxplayers', '7', '+server.motd', 'two', 'words', '+a', 'b', '+server.port']
+    check('arguments of the startup command come before the variables and are printed',
+          code == 0 and argv and argv[:len(want)] == want and ' '.join(want) in out, f'{argv}\n{out}')
     code, out, argv = start(MAP_URL='https://example.com/my.map')
     check('MAP_URL replaces level, size and seed', argv and '+server.levelurl' in argv and '+server.worldsize' not in argv
           and '+server.level' not in argv, out)
