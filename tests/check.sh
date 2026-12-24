@@ -63,6 +63,15 @@ def static():
             check(next(iter(d['config']['files']), None) == '.egg/start.sh', f'{name}: launcher is not the first config file')
             check(bash_ok(launcher(d)), f'{name}: launcher does not parse')
             check('{{' not in launcher(d), f'{name}: launcher contains {{{{')
+            # Whatever is in the file, Wings has to leave only the launcher and blank lines.
+            conf = d['config']['files']['.egg/start.sh']['replace']
+            lines = lambda s: [l for l in s.split('\n') if l]
+            text = ''
+            for _ in range(5):
+                text = apply_plain(text, conf, {})
+            check(lines(text) == lines(launcher(d)), f'{name}: repeated updates change the launcher')
+            for own in ('rm -rf ~\n', '#!/bin/sh\nrm -rf ~\n', 'evil\n#!/bin/bash -x\nevil\n'):
+                check(lines(apply_plain(own, conf, {})) == lines(launcher(d)), f'{name}: a user file survives the update')
 
     strip = lambda s: re.sub(r'\n*# >>> server type\n.*?# <<< server type\n', '\n', s, flags=re.S)
     shared = {strip(launcher(eggs[n])) for n in JAVA}
