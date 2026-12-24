@@ -33,16 +33,28 @@ config:
             mv -f .egg-version.part .egg-version
           }
 
-          game_complete() { [[ -f RustDedicated ]] && grep -Eq '"StateFlags"[[:space:]]+"4"' "${manifest}" 2>/dev/null; }
+          manifest_flags() { [[ -f RustDedicated ]] && grep -Eq "\"StateFlags\"[[:space:]]+\"[$1]\"" "${manifest}" 2>/dev/null; }
+          game_complete() { manifest_flags 4; }
+          # 6: installed, with an update waiting. Good enough to start, not to call an update done.
+          game_startable() { manifest_flags 46; }
           game_build() { sed -n 's/^[[:space:]]*"buildid"[[:space:]]*"\([0-9]*\)".*/\1/p' "${manifest}" 2>/dev/null | head -n 1; }
 
           ensure_steamcmd() {
-            [[ -f steamcmd/steamcmd.sh ]] && return 0
+            local status
+            [[ -f steamcmd/steamcmd.sh && -f steamcmd/linux32/steamcmd ]] && return 0
             log 'Downloading SteamCMD.'
-            mkdir -p steamcmd
-            curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 300 \
-              https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xzf - -C steamcmd
-            [[ -f steamcmd/steamcmd.sh ]]
+            # Unpacked aside and moved in only when complete: a cut download must not look installed.
+            rm -rf .egg/steamcmd &&
+              mkdir -p .egg/steamcmd &&
+              curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 300 -o .egg/steamcmd.tar.gz \
+                https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz &&
+              tar -xzf .egg/steamcmd.tar.gz -C .egg/steamcmd &&
+              [[ -f .egg/steamcmd/steamcmd.sh && -f .egg/steamcmd/linux32/steamcmd ]] &&
+              rm -rf steamcmd &&
+              mv .egg/steamcmd steamcmd
+            status=$?
+            rm -rf .egg/steamcmd .egg/steamcmd.tar.gz
+            return "${status}"
           }
 
           # $1: "validate" to check every game file.
@@ -51,7 +63,7 @@ config:
             ensure_steamcmd || return 1
             for try in 1 2 3; do
               HOME="${PWD}" ./steamcmd/steamcmd.sh +force_install_dir "${PWD}" +login anonymous \
-                +app_update "${app}" -beta "${branch}" ${1:+"$1"} +quit 2>&1 | tee .egg/steamcmd.log
+                +app_update "${app}" -beta "${branch}" ${1:+"$1"} +quit 2>&1 | tee -a .egg/steamcmd.log
               if [[ "${PIPESTATUS[0]}" == 0 ]] && grep -Eq "Success! App '${app}' (fully installed|already up to date)" .egg/steamcmd.log && game_complete; then
                 return 0
               fi
@@ -59,6 +71,23 @@ config:
               [[ "${try}" == 3 ]] || sleep 5
             done
             return 1
+          }
+
+          # A validate is about to replace Oxide's files, so Oxide is marked unfinished first. If SteamCMD never got
+          # past its login, nothing on disk can have changed and the mark is taken back.
+          keep_oxide() {
+            [[ -n "${oxide_engine}" ]] || return 0
+            ! grep -Eq 'Public\.\.\.OK|Waiting for (client config|user info)\.\.\.OK|Update state|Success!' .egg/steamcmd.log 2>/dev/null || return 0
+            have_engine="${oxide_engine}"
+            save_state
+          }
+
+          # Quotes group words; nothing is run by a shell. Fills "words"; fails on an unbalanced quote.
+          split_words() {
+            words=()
+            printf '%s\n' "$1" | xargs -r printf '%s\0' >.egg/args 2>/dev/null || return 1
+            mapfile -d '' -t words <.egg/args
+            rm -f .egg/args
           }
 
           mod_present() {
@@ -154,13 +183,14 @@ config:
           }
 
           main() {
-            local branch mod engine build validate leaving_oxide map arg shown extra args passed have_branch have_build have_engine have_mod
+            local branch mod engine build validate leaving_oxide map arg shown extra args passed words quote oxide_engine have_branch have_build have_engine have_mod
 
             # Whatever follows the script in the startup command (RustWipe appends convars there).
             passed=("$@")
 
             log 'Game and mod updates are done by this launcher (GAME_UPDATE, MOD_UPDATE); image lines about auto update do not apply.'
-            [[ "${FRAMEWORK:-}" == egg ]] || log 'WARNING: FRAMEWORK is not "egg", so the image may change game files by itself. Set FRAMEWORK to egg.'
+            # Before anything is written: a server moved from another Rust egg keeps that egg's value.
+            [[ "${FRAMEWORK:-}" == egg ]] || die 'This server still has a value from an older Rust egg; an administrator must choose MOD_FRAMEWORK and set FRAMEWORK to egg. The launcher changed nothing.'
             case "${RCON_PASS:-}" in
               ''|changeme|change-me*) die 'RCON_PASS is empty or a public example value. Set your own RCON password, then start the server again.' ;;
             esac
@@ -176,16 +206,25 @@ config:
             esac
 
             # A stop during the preparation must not go on to start the game.
-            trap 'log "Stopped before the game started."; exit 0' INT TERM
+            oxide_engine=''
+            trap 'keep_oxide; log "Stopped before the game started."; exit 0' INT TERM
             mkdir -p .egg || die 'The server folder is not writable.'
             rm -rf .egg/mod
 
-            # Quotes group words; nothing here is run by a shell. Checked now, before any long download.
-            extra=()
-            if [[ -n "${ADDITIONAL_ARGS:-}" ]]; then
-              printf '%s\n' "${ADDITIONAL_ARGS}" | xargs -r printf '%s\0' >.egg/args 2>/dev/null || die 'ADDITIONAL_ARGS has an unbalanced quote.'
-              mapfile -d '' -t extra <.egg/args
-              rm -f .egg/args
+            # Checked now, before any long download.
+            split_words "${ADDITIONAL_ARGS:-}" || die 'ADDITIONAL_ARGS has an unbalanced quote.'
+            extra=("${words[@]}")
+            # The image runs the startup command through a shell first, so a quoted value reaches "$@" in pieces.
+            # STARTUP still has it whole. RustWipe writes \" inside quotes, which xargs does not know.
+            # A command with panel placeholders (double braces) is left to the image, which fills them in.
+            quote=$'\001'
+            if [[ "${STARTUP:-}" != *\{\{* ]]; then
+              if ! split_words "${STARTUP//\\\"/${quote}}"; then
+                log 'WARNING: cannot read the quotes of the startup command; its values with spaces arrive in pieces.'
+              elif [[ "${words[0]:-} ${words[1]:-}" == 'bash .egg/start.sh' ]]; then
+                passed=("${words[@]:2}")
+                passed=("${passed[@]//${quote}/\"}")
+              fi
             fi
 
             have_branch="$(state branch)" have_build="$(state build)" have_engine="$(state engine)" have_mod="$(state mod)"
@@ -195,10 +234,11 @@ config:
             # Oxide replaces game files; only Steam puts the originals back.
             [[ "${have_mod}" != oxide || "${mod}" == oxide ]] || leaving_oxide=1 validate=validate
 
-            if on "${GAME_UPDATE:-1}" || [[ -n "${validate}" ]] || ! game_complete; then
+            if on "${GAME_UPDATE:-1}" || [[ -n "${validate}" ]] || ! game_startable; then
               log "Updating Rust from Steam, branch ${branch}${validate:+, checking all files}."
+              rm -f .egg/steamcmd.log
               if [[ -n "${validate}" && "${have_mod}" == oxide ]]; then
-                have_engine=''
+                oxide_engine="${have_engine}" have_engine=''
                 save_state
               fi
               if update_game ${validate} </dev/null; then
@@ -208,11 +248,12 @@ config:
                 mkdir -p .steam/sdk32 .steam/sdk64
                 cp -f steamcmd/linux32/steamclient.so .steam/sdk32/steamclient.so
                 cp -f steamcmd/linux64/steamclient.so .steam/sdk64/steamclient.so
-              elif [[ "${have_branch}" == "${branch}" && -z "${leaving_oxide}" ]] && game_complete; then
+              elif keep_oxide && [[ "${have_branch}" == "${branch}" && -z "${leaving_oxide}" ]] && game_startable; then
                 log 'WARNING: the update failed (see above); starting the installed game.'
               else
                 die "Rust, branch ${branch}, could not be installed (see above)."
               fi
+              oxide_engine=''
             fi
 
             [[ -f RustDedicated ]] || die 'There is no RustDedicated file. Reinstall the server.'
@@ -316,9 +357,15 @@ scripts:
       steam_archive="$(mktemp)"
       steam_log="$(mktemp)"
       trap 'rm -f "${steam_archive}" "${steam_log}"' EXIT
-      mkdir -p steamcmd steamapps server
+      mkdir -p steamapps server .egg
       curl -fL --retry 3 --retry-delay 2 -o "${steam_archive}" https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
-      tar -xzf "${steam_archive}" -C steamcmd
+      # Unpacked aside and moved in only when complete: a cut download must not look installed.
+      rm -rf .egg/steamcmd
+      mkdir .egg/steamcmd
+      tar -xzf "${steam_archive}" -C .egg/steamcmd
+      [[ -f .egg/steamcmd/steamcmd.sh && -f .egg/steamcmd/linux32/steamcmd ]]
+      rm -rf steamcmd
+      mv .egg/steamcmd steamcmd
       rm -f .egg-version
       installed=0
       for try in 1 2 3; do
@@ -367,9 +414,9 @@ variables:
 - name: Mod Framework
   name_translations:
     uk: Фреймворк модифікацій
-  description: vanilla, carbon, carbon-minimal or oxide. The build that fits the game engine and branch is chosen at start.
+  description: 'vanilla, carbon, carbon-minimal or oxide. The build that fits the game engine and branch is chosen at start. Oxide has separate builds only for staging and the new engine besides public: on release and last-month its public build is installed and may not fit. Carbon has its own build for release, not for last-month.'
   description_translations:
-    uk: vanilla, carbon, carbon-minimal або oxide. Збірка під рушій і гілку гри обирається під час запуску.
+    uk: 'vanilla, carbon, carbon-minimal або oxide. Збірка під рушій і гілку гри обирається під час запуску. Окрім public, Oxide має окремі збірки лише для staging і нового рушія: на release та last-month ставиться його public-збірка, яка може не підійти. Carbon має власну збірку для release, але не для last-month.'
   order: 2
   env_variable: MOD_FRAMEWORK
   default_value: vanilla
@@ -737,9 +784,9 @@ variables:
 - name: Additional Arguments
   name_translations:
     uk: Додаткові аргументи
-  description: Additional RustDedicated arguments. Quotes group words and a backslash escapes the next character; nothing is run by a shell.
+  description: Additional RustDedicated arguments. Quotes group words. Outside quotes a backslash escapes the next character; inside quotes it is an ordinary character. Put a value that contains double quotes in single quotes. Nothing is run by a shell.
   description_translations:
-    uk: Додаткові аргументи RustDedicated. Лапки об’єднують слова, а зворотна коса риска екранує наступний символ; оболонка нічого не виконує.
+    uk: Додаткові аргументи RustDedicated. Лапки об’єднують слова. Поза лапками зворотна коса риска екранує наступний символ, а в лапках це звичайний символ. Значення з подвійними лапками беріть в одинарні. Оболонка нічого не виконує.
   order: 25
   env_variable: ADDITIONAL_ARGS
   default_value: ''
@@ -753,9 +800,9 @@ variables:
 - name: Image Framework
   name_translations:
     uk: Фреймворк образу
-  description: 'Fixed value: it tells the runtime image to leave game and mod updates to the launcher.'
+  description: 'Fixed value egg: it tells the runtime image to leave game and mod updates to the launcher. A server moved from an older Rust egg keeps its old value and does not start until this is egg.'
   description_translations:
-    uk: 'Фіксоване значення: вказує образу залишити оновлення гри та модів лаунчеру.'
+    uk: 'Фіксоване значення egg: вказує образу залишити оновлення гри та модів лаунчеру. Сервер, перенесений зі старого Rust-яйця, зберігає старе значення й не запускається, доки тут не egg.'
   order: 26
   env_variable: FRAMEWORK
   default_value: egg
@@ -765,4 +812,4 @@ variables:
   rules:
   - required
   - string
-  - in:egg
+  - in:egg,vanilla,carbon,oxide

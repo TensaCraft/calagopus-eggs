@@ -13,7 +13,7 @@
 # The run part needs PyYAML and docker, uses one memory-limited container at a time and writes under .work/.
 cd "$(dirname "$0")/.." || exit 1
 exec python3 - "$@" <<'PY'
-import glob, os, re, shutil, subprocess, sys, threading, time
+import glob, io, os, re, shutil, subprocess, sys, tarfile, threading, time, zipfile
 import yaml
 
 JAVA = ['fabric', 'forge', 'minecraft-java', 'neoforge', 'quilt', 'velocity', 'vialimbo', 'youer']
@@ -268,44 +268,128 @@ def run(name, assigns):
     return ok
 
 
-# The Rust launcher through the image's own entrypoint, with a script as RustDedicated (read as the new
-# engine) and a stub SteamCMD. Only the Carbon cases use the network.
+# The Rust launcher and install script with stubs: a script as RustDedicated, a stub SteamCMD and a fake curl.
+# The launcher runs through the image's own entrypoint; nothing here uses the network.
+FAKE_CURL = r'''#!/bin/sh
+# Answers from fake/ in the server folder; anything not there is a 404, and fake/offline cuts the network.
+out='' url='' code=''
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift ;;
+    -w) code=1; shift ;;
+    --retry|--retry-delay|--connect-timeout|--max-time) shift ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+echo "$url" >> curl-calls
+answer() { [ -z "$code" ] || printf '%s' "$1"; }
+if [ -e fake/offline ]; then echo 'curl: (6) Could not resolve host' >&2; answer 000; exit 6; fi
+file="fake/$(printf '%s' "$url" | sed 's|^https://||; s|[^A-Za-z0-9._-]|_|g')"
+if [ ! -f "$file" ]; then echo 'curl: (22) The requested URL returned error: 404' >&2; answer 404; exit 22; fi
+cat "$file" > "${out:-/dev/stdout}"
+answer 200
+'''
+
+
 def rust_stub():
     d = eggs['rust']
     root = os.path.join(RUN_DIR, 'rust-stub')
+    fake = os.path.abspath(root + '.curl')
     image = d['docker_images']['Rust']
     base = {v['env_variable']: str(v['default_value']) for v in d['variables']}
     base.update(STARTUP=d['startup_commands']['Default'], SERVER_PORT='28015', RCON_PASS='checkpass1234',
                 GAME_UPDATE='0', APP_PUBLIC_IP='127.0.0.1')
     steam_ok = 'echo "Success! App \'258550\' fully installed."'
+    no_login = 'echo "Connecting anonymously to Steam Public...Retrying... "\necho "FAILED (No Connection)"\nexit 5'
+    logged_in = 'echo "Connecting anonymously to Steam Public...OK"\necho "Waiting for user info...OK"\nexit 8'
+    carbon = 'https://github.com/CarbonCommunity/Carbon/releases/download'
+    ferrite_build = f'{carbon}/rustbeta_release_ferrite_build/Carbon.Linux.Release.Ferrite.tar.gz'
+    ferrite_production = f'{carbon}/production_build/Carbon.Linux.Release.Ferrite.tar.gz'
+    unity_production = f'{carbon}/production_build/Carbon.Linux.Release.tar.gz'
+    oxide_unity = 'https://github.com/OxideMod/Oxide.Rust/releases/latest/download/Oxide.Rust-linux.zip'
+    steamcmd_url = 'https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz'
     bad = []
 
-    def write(path, text, mode=0o644):
+    def write(path, data, mode=0o644):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, 'w') as f:
-            f.write(text)
+        with open(path, 'wb') as f:
+            f.write(data.encode() if isinstance(data, str) else data)
         os.chmod(path, mode)
 
     def read(path):
         return open(root + '/' + path, errors='replace').read() if os.path.exists(root + '/' + path) else ''
 
-    def fresh(mod='vanilla', build='7', steam='exit 8'):
-        shutil.rmtree(root, ignore_errors=True)
-        write(root + '/RustDedicated', '#!/bin/sh\nprintf "%s\\0" "$@" > argv\necho Server startup complete\n', 0o755)
-        write(root + '/steamapps/appmanifest_258550.acf', '\t"StateFlags"\t\t"4"\n\t"buildid"\t\t"7"\n')
-        write(root + '/.egg-version', f'branch=public\nbuild={build}\nengine=ferrite\nmod={mod}\n')
-        write(root + '/steamcmd/steamcmd.sh', '#!/bin/sh\necho "$@" >> steam-calls\n' + steam + '\n', 0o755)
+    def has(path):
+        return os.path.exists(root + '/' + path)
 
-    def start(network='none', **env):
+    def tarball(files):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode='w:gz') as tar:
+            for name, content in files.items():
+                content = content.encode() if isinstance(content, str) else content
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(content), 0o755
+                tar.addfile(info, io.BytesIO(content))
+        return data.getvalue()
+
+    def zipball(files):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as z:
+            for name, content in files.items():
+                z.writestr(name, content)
+        return data.getvalue()
+
+    def serve(url, data):
+        write(root + '/fake/' + re.sub(r'[^A-Za-z0-9._-]', '_', url.removeprefix('https://')), data)
+
+    def offline():
+        write(root + '/fake/offline', '')
+
+    def fresh(engine='ferrite', mod='vanilla', build='7', steam='exit 8', flags='4'):
+        shutil.rmtree(root, ignore_errors=True)
+        # The engine is told by the first bytes: a script with "#!" is the new one, anything else Unity.
+        head = '#!/bin/sh\n' if engine == 'ferrite' else ': unity\n'
+        write(root + '/RustDedicated', head + 'printf "%s\\0" "$@" > argv\n'
+              'printf "%s\\n" "$LD_PRELOAD" "$DOORSTOP_ENABLED" "$DOORSTOP_TARGET_ASSEMBLY" > preload-env\n'
+              'echo Server startup complete\n', 0o755)
+        write(root + '/steamapps/appmanifest_258550.acf', f'\t"StateFlags"\t\t"{flags}"\n\t"buildid"\t\t"7"\n')
+        write(root + '/.egg-version', f'branch=public\nbuild={build}\nengine={engine}\nmod={mod}\n')
+        write(root + '/steamcmd/steamcmd.sh', '#!/bin/sh\necho "$@" >> steam-calls\n' + steam + '\n', 0o755)
+        write(root + '/steamcmd/linux32/steamcmd', 'x', 0o755)
+
+    def start(**env):
         env = dict(base, **env)
-        if os.path.exists(root + '/argv'):
+        if has('argv'):
             os.remove(root + '/argv')
         apply_config(d, root, env)
         chown(root)
-        r = subprocess.run(docker(image, root, env, [], network=network), capture_output=True, text=True,
-                           errors='replace', stdin=subprocess.DEVNULL, timeout=300)
-        argv = read('argv').split('\0')[:-1] if os.path.exists(root + '/argv') else None
+        r = subprocess.run(docker(image, root, env, [], network='none', extra=['-v', fake + ':/usr/bin/curl:ro']),
+                           capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=300)
+        argv = read('argv').split('\0')[:-1] if has('argv') else None
         return r.returncode, r.stdout + r.stderr, argv
+
+    def install(archive):
+        sc = d['scripts']['installation']
+        shutil.rmtree(root, ignore_errors=True)
+        serve(steamcmd_url, archive)
+        write(root + '.install.sh', sc['content'])
+        r = subprocess.run(docker(sc['container'], root, dict(base, GAME_BRANCH='staging'), ['/install.sh'], mount='/mnt/server',
+                                  user=False, network='none', extra=['--entrypoint', sc['entrypoint'], '-v', fake + ':/usr/bin/curl:ro',
+                                                                     '-v', os.path.abspath(root + '.install.sh') + ':/install.sh:ro']),
+                           capture_output=True, text=True, errors='replace', stdin=subprocess.DEVNULL, timeout=300)
+        return r.returncode, r.stdout + r.stderr
+
+    def files():
+        found = {}
+        for folder, dirs, names in os.walk(root):
+            for n in names + dirs:
+                path = os.path.join(folder, n)
+                rel = os.path.relpath(path, root)
+                if rel.split('/')[0] != '.egg' and rel != 'latest.log':  # The image's wrapper writes it.
+                    found[rel] = (os.lstat(path).st_mtime_ns, os.lstat(path).st_size)
+        return found
 
     def check(name, ok, out=''):
         print(('ok  ' if ok else 'FAIL'), name)
@@ -313,6 +397,9 @@ def rust_stub():
             bad.append(name)
             print(out[-3000:])
 
+    write(fake, FAKE_CURL, 0o755)
+
+    # Values, arguments and the log.
     fresh()
     env = {'HOSTNAME': 'My "best" $(touch p1) server; touch p2', 'DESCRIPTION': 'one\\ntwo `touch p3` ; $HOME',
            'ADDITIONAL_ARGS': '+a "two words" \'$(touch p4)\' ; touch p5 ""', 'WORLD_SEED': ''}
@@ -329,21 +416,26 @@ def rust_stub():
     check('the console and the log file hide the password',
           'checkpass1234' not in out + logs and '+rcon.password ***' in logs and 'Server startup complete' in logs, out + logs)
     check('GAME_UPDATE=0 does not run SteamCMD', not read('steam-calls'), out)
-
-    code, out, argv = start(WORLD_SEED='5', SERVER_URL='https://example.com/a?b=1&c=2', FRAMEWORK='vanilla')
+    code, out, argv = start(WORLD_SEED='5', SERVER_URL='https://example.com/a?b=1&c=2')
     check('seed and URL are passed', argv and argv[argv.index('+server.seed') + 1] == '5'
           and argv[argv.index('+server.url') + 1] == 'https://example.com/a?b=1&c=2', out)
-    check('a FRAMEWORK other than egg is warned about', code == 0 and 'WARNING: FRAMEWORK is not "egg"' in out, out)
-    # RustWipe appends convars to the Default command, with quotes only around values with spaces.
-    # The image's "eval echo" drops those quotes, so such a value arrives as separate words.
-    # The game keeps the first value of a repeated name.
-    code, out, argv = start(STARTUP=base['STARTUP'] + ' +server.maxplayers 7 +server.motd "two words"', ADDITIONAL_ARGS='+a b')
-    want = ['-batchmode', '-nographics', '+server.maxplayers', '7', '+server.motd', 'two', 'words', '+a', 'b', '+server.port']
-    check('arguments of the startup command come before the variables and are printed',
-          code == 0 and argv and argv[:len(want)] == want and ' '.join(want) in out, f'{argv}\n{out}')
     code, out, argv = start(MAP_URL='https://example.com/my.map')
     check('MAP_URL replaces level, size and seed', argv and '+server.levelurl' in argv and '+server.worldsize' not in argv
           and '+server.level' not in argv, out)
+
+    # RustWipe appends convars to the Default command, with quotes only around values with spaces and \" inside.
+    # The game keeps the first value of a repeated name.
+    code, out, argv = start(STARTUP=base['STARTUP'] + ' +server.hostname "My Server" +server.motd "say \\"hi\\" now" +server.pve true',
+                            ADDITIONAL_ARGS='+a b')
+    want = ['+server.hostname', 'My Server', '+server.motd', 'say "hi" now', '+server.pve', 'true', '+a', 'b', '+server.port']
+    check('startup command arguments keep their spaces and come first',
+          code == 0 and argv and argv[2:2 + len(want)] == want and '+server.hostname "My Server"' in out, f'{argv}\n{out}')
+    code, out, argv = start(STARTUP='bash ./.egg/start.sh +x "y z"')
+    check('another form of the command uses the arguments as the image passed them',
+          code == 0 and argv and argv[2:5] == ['+x', 'y', 'z'], f'{argv}\n{out}')
+    code, out, argv = start(STARTUP=base['STARTUP'] + ' +server.tags {{SERVER_TAGS}}', SERVER_TAGS='abc')
+    check('panel placeholders in the command are still filled in',
+          code == 0 and argv and argv[2:4] == ['+server.tags', 'abc'], f'{argv}\n{out}')
 
     code, out, argv = start(ADDITIONAL_ARGS='+a "unclosed')
     check('an unbalanced quote stops with an error', code != 0 and argv is None and 'unbalanced quote' in out, out)
@@ -351,6 +443,16 @@ def rust_stub():
         code, out, argv = start(RCON_PASS=value)
         check(f'RCON_PASS={value!r} is refused', code != 0 and argv is None and 'ERROR: RCON_PASS' in out, out)
 
+    # A value kept from an older egg stops the launcher before it touches anything.
+    fresh()
+    os.makedirs(root + '/.egg')
+    before = files()
+    code, out, argv = start(FRAMEWORK='vanilla', GAME_UPDATE='1', GAME_VALIDATE='1', MOD_FRAMEWORK='carbon')
+    check('a FRAMEWORK other than egg stops and changes nothing',
+          code == 1 and argv is None and 'must choose MOD_FRAMEWORK and set FRAMEWORK to egg' in out and files() == before
+          and not os.listdir(root + '/.egg'), f'{out}\n{code} {set(files().items()) ^ set(before.items())}')
+
+    # The game update and the Steam state.
     fresh()
     code, out, argv = start(GAME_UPDATE='true')
     check('a failed update starts the same branch', code == 0 and argv and 'WARNING: the update failed' in out
@@ -363,43 +465,133 @@ def rust_stub():
     code, out, argv = start(GAME_BRANCH='staging')
     check('a branch change validates and is recorded', code == 0 and argv and '-beta staging validate' in read('steam-calls')
           and 'branch=staging' in read('.egg-version'), out)
-    fresh()
-    write(root + '/steamapps/appmanifest_258550.acf', '\t"StateFlags"\t\t"1026"\n')
+    fresh(flags='1026')
     code, out, argv = start()
     check('an unfinished download is not started', code != 0 and argv is None and 'could not be installed' in out, out)
-    fresh(mod='oxide')
-    write(root + '/preload/Oxide.Rust.Bootstrap.dll', 'x')
+    fresh(flags='6')
+    code, out, argv = start()
+    check('a waiting update (state 6) starts with GAME_UPDATE=0', code == 0 and argv and not read('steam-calls'), out)
+    code, out, argv = start(GAME_UPDATE='1')
+    check('a waiting update starts when Steam fails', code == 0 and argv and 'WARNING: the update failed' in out, out)
+    code, out, argv = start(GAME_BRANCH='staging')
+    check('a waiting update does not allow a branch change', code != 0 and argv is None, out)
+    fresh(flags='6', steam=steam_ok)
+    code, out, argv = start(GAME_BRANCH='staging')
+    check('state 6 does not count as a finished download', code != 0 and argv is None and 'branch=public' in read('.egg-version'), out)
+
+    # SteamCMD itself.
+    archive = tarball({'steamcmd.sh': '#!/bin/sh\necho "$@" >> steam-calls\nmkdir -p steamapps\n'
+                       'printf \'"StateFlags" "4"\\n\' > steamapps/appmanifest_258550.acf\n' + steam_ok + '\n',
+                       'linux32/steamcmd': os.urandom(200000), 'linux32/steamclient.so': 'x', 'linux64/steamclient.so': 'x'})
+    cut = archive[:len(archive) // 2]
+    fresh()
+    shutil.rmtree(root + '/steamcmd')
+    serve(steamcmd_url, cut)
+    code, out, argv = start(GAME_UPDATE='1')
+    check('a cut SteamCMD download leaves no SteamCMD behind', code == 0 and argv and not has('steamcmd/steamcmd.sh')
+          and not has('.egg/steamcmd'), out)
+    fresh()
+    os.remove(root + '/steamcmd/linux32/steamcmd')
+    serve(steamcmd_url, archive)
+    code, out, argv = start(GAME_UPDATE='1')
+    check('a half-unpacked SteamCMD is replaced', code == 0 and argv and has('steamcmd/linux32/steamcmd')
+          and 'app_update' in read('steam-calls') and 'WARNING: the update failed' not in out, out)
+    code, out = install(cut)
+    check('install: a cut SteamCMD download fails and leaves none', code != 0 and not has('steamcmd/steamcmd.sh'), out)
+    code, out = install(archive)
+    check('install: SteamCMD is moved in and the branch recorded', code == 0 and has('steamcmd/linux32/steamcmd')
+          and not has('.egg/steamcmd') and read('.egg-version') == 'branch=staging\n', out)
+
+    # Oxide and validation.
+    def oxide_installed(**kw):
+        fresh(mod='oxide', **kw)
+        write(root + '/preload/Oxide.Rust.Bootstrap.dll', 'x')
+
+    oxide_installed()
     code, out, argv = start()
     check('leaving Oxide without Steam stops', code != 0 and argv is None, out)
+    oxide_installed(steam=no_login)
+    offline()
+    code, out, argv = start(MOD_FRAMEWORK='oxide', GAME_VALIDATE='1')
+    check('Oxide validate without a Steam login keeps the installed Oxide', code == 0 and argv
+          and 'engine=ferrite\nmod=oxide' in read('.egg-version'), out)
+    oxide_installed(steam=logged_in)
+    offline()
+    code, out, argv = start(MOD_FRAMEWORK='oxide', GAME_VALIDATE='1')
+    check('Oxide validate that failed after the login does not trust Oxide', code != 0 and argv is None
+          and 'engine=\nmod=oxide' in read('.egg-version'), out)
+    oxide_installed(steam='echo "Connecting anonymously to Steam Public...Retrying... "\nkill -TERM $PPID\nsleep 1\nexit 5')
+    code, out, argv = start(MOD_FRAMEWORK='oxide', GAME_VALIDATE='1')
+    check('a stop before the Steam login keeps the installed Oxide', code == 0 and argv is None and 'Stopped before' in out
+          and 'engine=ferrite\nmod=oxide' in read('.egg-version'), out)
+    oxide_installed(build='6')
+    offline()
+    code, out, argv = start(MOD_FRAMEWORK='oxide', MOD_UPDATE='0')
+    check('Oxide from another game build is not started', code != 0 and argv is None and 'Download failed' in out, out)
+
+    # Mods: the owner's files stay.
+    owned = ['carbon/plugins/mine.cs', 'carbon/configs/mine.json', 'oxide/plugins/mine.cs', 'HarmonyMods/mine.dll',
+             'server/rust/mine.sav', 'RustDedicated_Data/Managed/Oxide.Ext.Own.dll']
     fresh(mod='oxide', steam=steam_ok)
-    for path in ('preload/Oxide.Rust.Bootstrap.dll', 'RustDedicated_Data/Managed/Oxide.Rust.dll',
-                 'RustDedicated_Data/Managed/Oxide.Ext.Own.dll', 'oxide/plugins/mine.cs'):
+    for path in ['preload/Oxide.Rust.Bootstrap.dll', 'RustDedicated_Data/Managed/Oxide.Rust.dll'] + owned:
         write(f'{root}/{path}', 'x')
     code, out, argv = start()
     check('leaving Oxide validates and removes only its loaders', code == 0 and 'validate' in read('steam-calls')
-          and not os.path.exists(root + '/preload/Oxide.Rust.Bootstrap.dll')
-          and not os.path.exists(root + '/RustDedicated_Data/Managed/Oxide.Rust.dll')
-          and os.path.exists(root + '/RustDedicated_Data/Managed/Oxide.Ext.Own.dll')
-          and os.path.exists(root + '/oxide/plugins/mine.cs') and 'mod=vanilla' in read('.egg-version'), out)
+          and not has('preload/Oxide.Rust.Bootstrap.dll') and not has('RustDedicated_Data/Managed/Oxide.Rust.dll')
+          and all(map(has, owned)) and 'mod=vanilla' in read('.egg-version'), out)
+    fresh(engine='unity', mod='carbon')
+    for path in owned:
+        write(f'{root}/{path}', 'x')
+    code, out, argv = start()
+    check('leaving Carbon keeps the owner\'s files', code == 0 and argv and all(map(has, owned))
+          and 'mod=vanilla' in read('.egg-version'), out)
+    fresh(engine='unity', mod='carbon')
+    for path in owned:
+        write(f'{root}/{path}', 'x')
+    serve(oxide_unity, zipball({'RustDedicated_Data/Managed/Oxide.Rust.dll': 'x'}))
+    code, out, argv = start(MOD_FRAMEWORK='oxide')
+    check('changing Carbon for Oxide keeps the owner\'s files', code == 0 and argv and all(map(has, owned)), out)
 
-    fresh()
+    # Mods: the right build, and only a safe one.
+    ferrite = tarball({'preload/Carbon.Ferrite.dll': 'x'})
+    fresh(engine='unity')
+    serve(unity_production, tarball({'libdoorstop.so': 'x', 'carbon/managed/Carbon.Preloader.dll': 'x'}))
+    serve(ferrite_build, ferrite)
+    serve(ferrite_production, ferrite)
     code, out, argv = start(MOD_FRAMEWORK='carbon')
-    check('a mod that cannot be downloaded stops', code != 0 and argv is None and 'could not be installed' in out, out)
+    check('Unity gets the Unity Carbon build', code == 0 and argv and read('curl-calls').split() == [unity_production]
+          and 'engine=unity\nmod=carbon' in read('.egg-version'), out)
+    check('Unity Carbon is preloaded into the game', read('preload-env').split() ==
+          ['/home/container/libdoorstop.so', '1', '/home/container/carbon/managed/Carbon.Preloader.dll'], read('preload-env') + out)
+    for label, name in (('a parent folder', '../escaped'), ('an absolute path', '/home/container/escaped')):
+        fresh()
+        serve(ferrite_build, tarball({'preload/Carbon.Ferrite.dll': 'x', name: 'x'}))
+        code, out, argv = start(MOD_FRAMEWORK='carbon')
+        check(f'an archive with {label} is not unpacked', code != 0 and argv is None and 'unsafe paths' in out
+              and not has('preload/Carbon.Ferrite.dll') and not has('escaped') and 'mod=vanilla' in read('.egg-version'), out)
     fresh()
-    code, out, argv = start(network=None, MOD_FRAMEWORK='carbon')
+    serve(ferrite_build, ferrite)
+    code, out, argv = start(MOD_FRAMEWORK='carbon')
     check('public on the new engine falls back to the release build without noise',
-          code == 0 and argv and os.path.exists(root + '/preload/Carbon.Ferrite.dll') and '404' not in out and 'curl:' not in out
-          and 'rustbeta_release_ferrite_build/Carbon.Linux.Release.Ferrite' in out and 'mod=carbon' in read('.egg-version'), out)
+          code == 0 and argv and has('preload/Carbon.Ferrite.dll') and '404' not in out and 'curl:' not in out
+          and read('curl-calls').split() == [ferrite_production, ferrite_build] and 'mod=carbon' in read('.egg-version'), out)
+    serve(ferrite_production, ferrite)
+    os.remove(root + '/curl-calls')
+    code, out, argv = start(MOD_FRAMEWORK='carbon')
+    check('a published production build is preferred', code == 0 and read('curl-calls').split() == [ferrite_production], out)
+    offline()
     code, out, argv = start(MOD_FRAMEWORK='carbon')
     check('a failed mod update starts the installed mod', code == 0 and argv and 'could not be updated' in out, out)
     code, out, argv = start(MOD_FRAMEWORK='carbon', MOD_UPDATE='0')
     check('MOD_UPDATE=0 keeps the mod without the network', code == 0 and argv and 'Mod updates are off' in out, out)
-    fresh(mod='oxide', build='6')
-    write(root + '/preload/Oxide.Rust.Bootstrap.dll', 'x')
-    code, out, argv = start(MOD_FRAMEWORK='oxide', MOD_UPDATE='0')
-    check('Oxide from another game build is not started', code != 0 and argv is None and 'Download failed' in out, out)
+    fresh()
+    offline()
+    code, out, argv = start(MOD_FRAMEWORK='carbon')
+    check('a mod that cannot be downloaded stops', code != 0 and argv is None and 'could not be installed' in out, out)
 
     shutil.rmtree(root, ignore_errors=True)
+    for path in (fake, root + '.install.sh'):
+        os.remove(path)
     print(f'rust launcher: {len(bad)} failure(s)')
     return not bad
 
