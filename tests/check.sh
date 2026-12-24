@@ -243,7 +243,7 @@ def run(name, assigns):
     if not keep:
         shutil.rmtree(server, ignore_errors=True)
         os.makedirs(server)
-        if not install(d, server, {k: v for k, v in env.items() if k != 'STARTUP'}):
+        if not install(d, server, env):  # Wings passes STARTUP to the install container too.
             return False
         open(server + '/eula.txt', 'w').write('eula=true\n')
     ok = True
