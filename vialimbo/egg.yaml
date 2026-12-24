@@ -92,6 +92,16 @@ config:
           )
           # <<< server type
 
+          # A required secret left empty would open the server or stop it with an unclear error.
+          need_secret() {
+            case "${!1:-}" in
+              '') log "ERROR: $1 is empty. Set it on the Startup page, then start the server again."; exit 1 ;;
+              change-me*) log "WARNING: $1 still has the public example value; set your own." ;;
+            esac
+          }
+          [[ "${ENABLE_RCON:-}" != true ]] || need_secret RCON_PASSWORD
+          [[ "${VELOCITY_ENABLED:-}" != true ]] || need_secret VELOCITY_SECRET
+
           if [[ -e .egg/reinstall ]] || ! core_present || [[ "${AUTO_UPDATE:-true}" == true ]]; then
             # Called on its own line: inside a condition bash would ignore "set -e" in the function.
             install_core </dev/null; status=$?
