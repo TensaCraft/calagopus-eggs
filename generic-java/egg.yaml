@@ -27,6 +27,20 @@ config:
             log "ERROR: JAR file '${core_file}' not found. Upload it or change the JAR FILE variable."
             exit 1
           fi
+          # What the server can get again stays out of its backups. The file is yours: an existing one is never changed.
+          [[ -e .pteroignore || -L .pteroignore ]] || cat > .pteroignore <<'END'
+          # Paths left out of backups (gitignore rules). Edit freely; empty the file to back up everything.
+          /logs
+          /crash-reports
+          /.cache
+          /tmp
+          /temp
+          /.egg
+          /.console_history
+          *.log
+          *.tmp
+          *.hprof
+          END
           # <<< server type
 
           if [[ "${1:-}" == java ]]; then

@@ -37,6 +37,18 @@ config:
           if [[ -f "/home/container/${REQUIREMENTS_FILE}" ]]; then
             pip install -U --prefix .local -r "/home/container/${REQUIREMENTS_FILE}" </dev/null || log 'Installing the requirements file failed; starting anyway.'
           fi
+          # What the server can get again stays out of its backups. The file is yours: an existing one is never changed.
+          [[ -e .pteroignore || -L .pteroignore ]] || cat > .pteroignore <<'END'
+          # Paths left out of backups (gitignore rules). Edit freely; empty the file to back up everything.
+          /.egg
+          /.cache
+          # packages, installed again at the start
+          /.local
+          __pycache__
+          *.pyc
+          *.log
+          *.tmp
+          END
           log "Starting: $*"
           exec "$@"
       - match: ''

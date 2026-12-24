@@ -323,6 +323,37 @@ config:
               shown+=("${arg}")
             done
             log "Engine: ${engine}, build: ${build:-unknown}, branch: ${branch}, mod: ${mod}, map: ${map}"
+            # What the server can get again stays out of its backups. The file is yours: an existing one is never changed.
+            [[ -e .pteroignore || -L .pteroignore ]] || cat > .pteroignore <<'END'
+          # Paths left out of backups (gitignore rules). Edit freely; empty the file to back up everything.
+          # the game and Steam
+          /Bundles
+          /RustDedicated
+          /RustDedicated_Data/*
+          !/RustDedicated_Data/Managed
+          /RustDedicated_Data/Managed/*
+          !/RustDedicated_Data/Managed/Oxide.Ext.*.dll
+          /bin
+          /data
+          /local
+          /preload
+          /Steam
+          /.steam
+          /steamapps
+          /steamcmd
+          /*.so
+          /*.so.0
+          /.egg
+          /.egg-version
+          # logs and caches
+          /logs
+          /latest.log
+          /harmony_log.txt
+          /core
+          /temp
+          /.cache
+          /server/*/*.navmesh
+          END
             log "Starting: ./RustDedicated ${shown[*]} -logfile"
 
             # -logfile without a path, and last: the log goes to standard output.

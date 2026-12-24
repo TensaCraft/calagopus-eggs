@@ -82,6 +82,24 @@ config:
             save_version "${target}"
             log "Installed Quilt ${target}."
           )
+          # What the server can get again stays out of its backups. The file is yours: an existing one is never changed.
+          [[ -e .pteroignore || -L .pteroignore ]] || cat > .pteroignore <<'END'
+          # Paths left out of backups (gitignore rules). Edit freely; empty the file to back up everything.
+          /logs
+          /crash-reports
+          /debug
+          /cache
+          /.cache
+          /tmp
+          /temp
+          /.egg
+          /.console_history
+          *.log
+          *.tmp
+          *.hprof
+          /bluemap/web
+          /dynmap/web/tiles
+          END
           # <<< server type
 
           # A required secret left empty would open the server or stop it with an unclear error.
