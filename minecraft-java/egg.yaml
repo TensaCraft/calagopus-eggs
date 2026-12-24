@@ -63,7 +63,7 @@ config:
                 if [[ "${version}" == latest ]]; then
                   version="$(fetch "https://fill.papermc.io/v3/projects/${project}" | "${JQ}" -er '[.versions[] | .[] | select(test("SNAPSHOT|pre|rc"; "i") | not)][0]')" || die "Could not look up the latest ${project} version."
                 fi
-                build_json="$(fetch "https://fill.papermc.io/v3/projects/${project}/versions/${version}/builds/${BUILD_NUMBER}")" || die "No build ${BUILD_NUMBER} of ${project} for Minecraft ${version}, or the download site is unreachable."
+                build_json="$(fetch "https://fill.papermc.io/v3/projects/${project}/versions/${version}/builds/${BUILD_NUMBER}")" || die "Could not get ${project} for Minecraft ${version} (build: ${BUILD_NUMBER}): no such version or build, or the download site is unreachable."
                 build="$("${JQ}" -er '.id' <<<"${build_json}")"
                 url="$("${JQ}" -er '.downloads["server:default"].url' <<<"${build_json}")"
                 sum="$("${JQ}" -er '.downloads["server:default"].checksums.sha256' <<<"${build_json}")"
@@ -73,7 +73,7 @@ config:
                 if [[ "${version}" == latest ]]; then
                   version="$(fetch https://api.purpurmc.org/v2/purpur | "${JQ}" -er '.metadata.current')" || die "Could not look up the latest Purpur version."
                 fi
-                build_json="$(fetch "https://api.purpurmc.org/v2/purpur/${version}/${BUILD_NUMBER}")" || die "No build ${BUILD_NUMBER} of Purpur for Minecraft ${version}, or the download site is unreachable."
+                build_json="$(fetch "https://api.purpurmc.org/v2/purpur/${version}/${BUILD_NUMBER}")" || die "Could not get Purpur for Minecraft ${version} (build: ${BUILD_NUMBER}): no such version or build, or the download site is unreachable."
                 build="$("${JQ}" -er '.build' <<<"${build_json}")"
                 sum="$("${JQ}" -er '.md5' <<<"${build_json}")"
                 url="https://api.purpurmc.org/v2/purpur/${version}/${build}/download"

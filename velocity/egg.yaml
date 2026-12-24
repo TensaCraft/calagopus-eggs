@@ -61,7 +61,7 @@ config:
             if [[ "${version}" == latest ]]; then
               version="$(fetch "${api}" | "${JQ}" -er '[.versions[] | .[] | select(test("SNAPSHOT|pre|rc"; "i") | not)][0]')" || die "Could not look up the latest Velocity version."
             fi
-            build_json="$(fetch "${api}/versions/${version}/builds/${VELOCITY_BUILD}")" || die "No build ${VELOCITY_BUILD} of Velocity ${version}, or the download site is unreachable."
+            build_json="$(fetch "${api}/versions/${version}/builds/${VELOCITY_BUILD}")" || die "Could not get Velocity ${version} (build: ${VELOCITY_BUILD}): no such version or build, or the download site is unreachable."
             build="$("${JQ}" -er '.id' <<<"${build_json}")"
             url="$("${JQ}" -er '.downloads["server:default"].url' <<<"${build_json}")"
             sum="$("${JQ}" -er '.downloads["server:default"].checksums.sha256' <<<"${build_json}")"
