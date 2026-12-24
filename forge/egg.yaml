@@ -22,6 +22,7 @@ config:
           log() { printf '[Launcher] %s\n' "$*"; }
           fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
           download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          die() { log "$*"; exit 1; }
           installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
           is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
           save_version() {
@@ -52,17 +53,22 @@ config:
           }
           install_core() (
             set -euo pipefail
+            # A killed install leaves its stage behind; these are our own mktemp names.
+            rm -rf -- .forge-update.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]]
             stage=''
             trap 'rm -rf -- "${stage}" .egg/*.part .egg-version.part' EXIT
             maven=https://maven.minecraftforge.net/net/minecraftforge/forge
             if [[ "${MINECRAFT_VERSION}" == latest ]]; then
-              [[ "${FORGE_BUILD}" == latest ]] || log "FORGE_BUILD ${FORGE_BUILD} is ignored while MINECRAFT_VERSION is latest."
-              coordinate="$(fetch "${maven}/maven-metadata.xml" | grep -oE '<release>[^<]+</release>' | sed -E 's:</?release>::g')"
+              case "${FORGE_BUILD}" in
+                latest|recommended) ;;
+                *) die "FORGE_BUILD ${FORGE_BUILD} needs an exact MINECRAFT_VERSION: set it, or set FORGE_BUILD to latest." ;;
+              esac
+              coordinate="$(fetch "${maven}/maven-metadata.xml" | grep -oE '<release>[^<]+</release>' | sed -E 's:</?release>::g')" || die "Could not look up the latest Forge release."
             else
               case "${FORGE_BUILD}" in
                 latest|recommended)
                   install_jq
-                  build="$(fetch https://files.minecraftforge.net/maven/net/minecraftforge/forge/promotions_slim.json | "${JQ}" -er --arg key "${MINECRAFT_VERSION}-${FORGE_BUILD}" '.promos[$key]')"
+                  build="$(fetch https://files.minecraftforge.net/maven/net/minecraftforge/forge/promotions_slim.json | "${JQ}" -er --arg key "${MINECRAFT_VERSION}-${FORGE_BUILD}" '.promos[$key]')" || die "Forge has no ${FORGE_BUILD} build for Minecraft ${MINECRAFT_VERSION}, or the download site is unreachable."
                   ;;
                 *) build="${FORGE_BUILD}" ;;
               esac
@@ -75,15 +81,15 @@ config:
             stage="$(mktemp -d /home/container/.forge-update.XXXXXX)"
             jar="forge-${coordinate}-installer.jar"
             url="${maven}/${coordinate}/${jar}"
-            download "${stage}/${jar}" "${url}"
-            sum="$(fetch "${url}.sha256")"
+            download "${stage}/${jar}" "${url}" || die "No installer for ${target}: no such version, or the download site is unreachable."
+            sum="$(fetch "${url}.sha256")" || die "Could not download the checksum of the ${target} installer."
             echo "${sum}  ${stage}/${jar}" | sha256sum -c -
-            (cd "${stage}" && java -jar "${jar}" --installServer)
+            (cd "${stage}" && java -jar "${jar}" --installServer) || die "The installer of ${target} failed (see above)."
             args_file="$(find "${stage}/libraries/net/minecraftforge/forge" -type f -name unix_args.txt -print | sort -V | tail -n1)"
             [[ -n "${args_file}" ]] || { log "The installer did not create unix_args.txt."; exit 1; }
             mkdir -p libraries mods
             cp -a "${stage}/libraries/." libraries/
-            # Newer Forge also needs the jar that unix_args.txt names next to libraries/.
+            # The installer can write a jar next to libraries/ that unix_args.txt names (Forge does).
             for file in "${stage}"/*.jar; do
               [[ "${file##*/}" == "${jar}" ]] || mv -f -- "${file}" .
             done

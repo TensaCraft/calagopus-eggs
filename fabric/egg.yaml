@@ -22,6 +22,7 @@ config:
           log() { printf '[Launcher] %s\n' "$*"; }
           fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
           download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          die() { log "$*"; exit 1; }
           installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
           is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
           save_version() {
@@ -58,15 +59,15 @@ config:
             meta=https://meta.fabricmc.net/v2/versions
             stable='[.[] | select(.stable == true)][0].version'
             game="${MINECRAFT_VERSION}"
-            [[ "${game}" != latest ]] || game="$(fetch "${meta}/game" | "${JQ}" -er "${stable}")"
+            [[ "${game}" != latest ]] || game="$(fetch "${meta}/game" | "${JQ}" -er "${stable}")" || die "Could not look up the latest Minecraft version."
             loader="${FABRIC_LOADER_VERSION}"
-            [[ "${loader}" != latest ]] || loader="$(fetch "${meta}/loader" | "${JQ}" -er "${stable}")"
+            [[ "${loader}" != latest ]] || loader="$(fetch "${meta}/loader" | "${JQ}" -er "${stable}")" || die "Could not look up the latest Fabric loader."
             installer="${FABRIC_INSTALLER_VERSION}"
-            [[ "${installer}" != latest ]] || installer="$(fetch "${meta}/installer" | "${JQ}" -er "${stable}")"
+            [[ "${installer}" != latest ]] || installer="$(fetch "${meta}/installer" | "${JQ}" -er "${stable}")" || die "Could not look up the latest Fabric installer."
             target="${game} loader ${loader} installer ${installer}"
             if is_current "${target}"; then log "Fabric ${target} is already current."; exit 0; fi
             log "Installing Fabric ${target} (now: $(installed))."
-            download "${part}" "${meta}/loader/${game}/${loader}/${installer}/server/jar"
+            download "${part}" "${meta}/loader/${game}/${loader}/${installer}/server/jar" || die "No Fabric server for Minecraft ${game}, loader ${loader}, installer ${installer}, or the download site is unreachable."
             [[ -s "${part}" ]]
             mv -f -- "${part}" "${core_file}"
             mkdir -p mods

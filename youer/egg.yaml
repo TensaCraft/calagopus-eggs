@@ -22,6 +22,7 @@ config:
           log() { printf '[Launcher] %s\n' "$*"; }
           fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
           download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          die() { log "$*"; exit 1; }
           installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
           is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
           save_version() {
@@ -57,10 +58,10 @@ config:
             install_jq
             version="${MINECRAFT_VERSION}"
             if [[ "${version}" == latest ]]; then
-              version="$(fetch https://api.mohistmc.com/project/youer/versions | "${JQ}" -er '.[0].name')"
+              version="$(fetch https://api.mohistmc.com/project/youer/versions | "${JQ}" -er '.[].name' | sort -V | tail -n1)" || die "Could not look up the Youer versions."
             fi
-            builds="$(fetch "https://api.mohistmc.com/project/youer/${version}/builds")"
-            build_json="$("${JQ}" -ec --arg build "${YOUER_BUILD}" 'if $build == "latest" then .[0] else [.[] | select((.id | tostring) == $build)][0] end' <<<"${builds}")"
+            builds="$(fetch "https://api.mohistmc.com/project/youer/${version}/builds")" || die "Youer has no builds for Minecraft ${version}, or the download site is unreachable."
+            build_json="$("${JQ}" -ec --arg build "${YOUER_BUILD}" 'if $build == "latest" then .[0] else [.[] | select((.id | tostring) == $build)][0] end' <<<"${builds}")" || die "Youer has no build ${YOUER_BUILD} for Minecraft ${version}."
             build="$("${JQ}" -er '.id' <<<"${build_json}")"
             sum="$("${JQ}" -er '.file_sha256' <<<"${build_json}")"
             target="youer ${version} build ${build}"

@@ -22,6 +22,7 @@ config:
           log() { printf '[Launcher] %s\n' "$*"; }
           fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
           download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          die() { log "$*"; exit 1; }
           installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
           is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
           save_version() {
@@ -34,12 +35,14 @@ config:
           core_present() { [[ -s "${core_file}" ]]; }
           install_core() (
             set -euo pipefail
+            # A killed install leaves its stage behind; these are our own mktemp names.
+            rm -rf -- .neoforge-update.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]]
             stage=''
             trap 'rm -rf -- "${stage}" .egg-version.part' EXIT
             maven=https://maven.neoforged.net/releases/net/neoforged/neoforge
             version="${NEOFORGE_VERSION}"
             if [[ "${version}" == latest ]]; then
-              versions="$(fetch "${maven}/maven-metadata.xml" | grep -oE '<version>[^<]+</version>' | sed -E 's:</?version>::g' | grep -v -- '-')"
+              versions="$(fetch "${maven}/maven-metadata.xml" | grep -oE '<version>[^<]+</version>' | sed -E 's:</?version>::g' | grep -v -- '-')" || die "Could not look up the NeoForge versions."
               if [[ "${MINECRAFT_VERSION}" != latest ]]; then
                 case "${MINECRAFT_VERSION}" in
                   1.*) prefix="${MINECRAFT_VERSION#1.}." ;;
@@ -58,15 +61,15 @@ config:
             stage="$(mktemp -d /home/container/.neoforge-update.XXXXXX)"
             jar="neoforge-${version}-installer.jar"
             url="${maven}/${version}/${jar}"
-            download "${stage}/${jar}" "${url}"
-            sum="$(fetch "${url}.sha256")"
+            download "${stage}/${jar}" "${url}" || die "No installer for ${target}: no such version, or the download site is unreachable."
+            sum="$(fetch "${url}.sha256")" || die "Could not download the checksum of the ${target} installer."
             echo "${sum}  ${stage}/${jar}" | sha256sum -c -
-            (cd "${stage}" && java -jar "${jar}" --installServer)
+            (cd "${stage}" && java -jar "${jar}" --installServer) || die "The installer of ${target} failed (see above)."
             args_file="$(find "${stage}/libraries/net/neoforged/neoforge" -type f -name unix_args.txt -print | sort -V | tail -n1)"
             [[ -n "${args_file}" ]] || { log "The installer did not create unix_args.txt."; exit 1; }
             mkdir -p libraries mods
             cp -a "${stage}/libraries/." libraries/
-            # Newer Forge also needs the jar that unix_args.txt names next to libraries/.
+            # The installer can write a jar next to libraries/ that unix_args.txt names (Forge does).
             for file in "${stage}"/*.jar; do
               [[ "${file##*/}" == "${jar}" ]] || mv -f -- "${file}" .
             done

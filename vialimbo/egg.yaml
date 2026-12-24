@@ -22,6 +22,7 @@ config:
           log() { printf '[Launcher] %s\n' "$*"; }
           fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
           download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          die() { log "$*"; exit 1; }
           installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
           is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
           save_version() {
@@ -58,16 +59,16 @@ config:
             install_jq
             api=https://api.modrinth.com/v2/project/limbo-server/version
             if [[ "${MINECRAFT_VERSION}" == latest ]]; then
-              versions="$(fetch "${api}")"
+              versions="$(fetch "${api}")" || die "Could not look up the Limbo releases."
             else
-              versions="$(fetch -G --data-urlencode "game_versions=[\"${MINECRAFT_VERSION}\"]" "${api}")"
+              versions="$(fetch -G --data-urlencode "game_versions=[\"${MINECRAFT_VERSION}\"]" "${api}")" || die "Could not look up the Limbo releases."
             fi
-            limbo="$("${JQ}" -ec '[.[] | select(.version_type == "release")][0] // .[0]' <<<"${versions}")"
+            limbo="$("${JQ}" -ec '[.[] | select(.version_type == "release")][0] // .[0]' <<<"${versions}")" || die "No Limbo release supports Minecraft ${MINECRAFT_VERSION}."
             limbo_version="$("${JQ}" -er '.version_number' <<<"${limbo}")"
             url="$("${JQ}" -er '[.files[] | select(.primary == true)][0].url // .files[0].url' <<<"${limbo}")"
             sum="$("${JQ}" -er '[.files[] | select(.primary == true)][0].hashes.sha512 // .files[0].hashes.sha512' <<<"${limbo}")"
             if [[ "${VIALIMBO_VERSION}" == latest ]]; then
-              job="$(fetch https://ci.loohpjames.com/job/ViaLimbo/lastSuccessfulBuild/api/json)"
+              job="$(fetch https://ci.loohpjames.com/job/ViaLimbo/lastSuccessfulBuild/api/json)" || die "Could not look up the latest ViaLimbo build."
               number="$("${JQ}" -er '.number' <<<"${job}")"
               artifact="$("${JQ}" -er '.artifacts[0].relativePath' <<<"${job}")"
               plugin="build ${number}"
@@ -82,7 +83,7 @@ config:
             mkdir -p plugins
             download "${part}" "${url}"
             echo "${sum}  ${part}" | sha512sum -c -
-            download "${plugin_part}" "${plugin_url}"
+            download "${plugin_part}" "${plugin_url}" || die "No ViaLimbo ${plugin} download, or the download site is unreachable."
             [[ -s "${plugin_part}" ]]
             mv -f -- "${part}" "${core_file}"
             rm -f plugins/ViaLimbo*.jar

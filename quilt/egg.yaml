@@ -22,6 +22,7 @@ config:
           log() { printf '[Launcher] %s\n' "$*"; }
           fetch() { curl -fsSL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 90 "$@"; }
           download() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 --max-time 900 -o "$1" "$2"; }
+          die() { log "$*"; exit 1; }
           installed() { cat .egg-version 2>/dev/null || echo 'unversioned core'; }
           is_current() { [[ ! -e .egg/reinstall && "$(installed)" == "$1" ]] && core_present; }
           save_version() {
@@ -52,25 +53,27 @@ config:
           }
           install_core() (
             set -euo pipefail
+            # A killed install leaves its stage behind; these are our own mktemp names.
+            rm -rf -- .quilt-update.[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]]
             stage=''
             trap 'rm -rf -- "${stage}" .egg/*.part .egg-version.part' EXIT
             install_jq
             meta=https://meta.quiltmc.org/v3/versions
             game="${MINECRAFT_VERSION}"
-            [[ "${game}" != latest ]] || game="$(fetch "${meta}/game" | "${JQ}" -er '[.[] | select(.stable == true)][0].version')"
+            [[ "${game}" != latest ]] || game="$(fetch "${meta}/game" | "${JQ}" -er '[.[] | select(.stable == true)][0].version')" || die "Could not look up the latest Minecraft version."
             loader="${QUILT_LOADER_VERSION}"
-            [[ "${loader}" != latest ]] || loader="$(fetch "${meta}/loader" | "${JQ}" -er '[.[] | select(.version | contains("-") | not)][0].version')"
-            installer_json="$(fetch "${meta}/installer" | "${JQ}" -ec --arg version "${QUILT_INSTALLER_VERSION}" 'if $version == "latest" then .[0] else [.[] | select(.version == $version)][0] end')"
+            [[ "${loader}" != latest ]] || loader="$(fetch "${meta}/loader" | "${JQ}" -er '[.[] | select(.version | contains("-") | not)][0].version')" || die "Could not look up the latest Quilt loader."
+            installer_json="$(fetch "${meta}/installer" | "${JQ}" -ec --arg version "${QUILT_INSTALLER_VERSION}" 'if $version == "latest" then .[0] else [.[] | select(.version == $version)][0] end')" || die "No Quilt installer ${QUILT_INSTALLER_VERSION}, or the download site is unreachable."
             installer="$("${JQ}" -er '.version' <<<"${installer_json}")"
             url="$("${JQ}" -er '.url' <<<"${installer_json}")"
             target="${game} loader ${loader} installer ${installer}"
             if is_current "${target}"; then log "Quilt ${target} is already current."; exit 0; fi
             log "Installing Quilt ${target} (now: $(installed))."
             stage="$(mktemp -d /home/container/.quilt-update.XXXXXX)"
-            download "${stage}/quilt-installer.jar" "${url}"
-            sum="$(fetch "${url}.sha256")"
+            download "${stage}/quilt-installer.jar" "${url}" || die "Could not download the Quilt installer ${installer}."
+            sum="$(fetch "${url}.sha256")" || die "Could not download the checksum of the Quilt installer ${installer}."
             echo "${sum}  ${stage}/quilt-installer.jar" | sha256sum -c -
-            java -jar "${stage}/quilt-installer.jar" install server "${game}" "${loader}" --install-dir="${stage}" --download-server
+            java -jar "${stage}/quilt-installer.jar" install server "${game}" "${loader}" --install-dir="${stage}" --download-server || die "Quilt could not be installed for Minecraft ${game} with loader ${loader} (see above)."
             [[ -s "${stage}/quilt-server-launch.jar" && -d "${stage}/libraries" ]]
             mkdir -p libraries mods
             cp -a "${stage}/libraries/." libraries/
