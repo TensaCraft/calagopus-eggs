@@ -131,8 +131,8 @@ def static():
 
     # The starting .pteroignore: what only the owner has stays in backups, what the server gets again does not.
     for name, d in eggs.items():
-        rules = re.search(r"cat > \.pteroignore <<'END'\n(.*?\n)END\n", launcher(d), re.S)
-        check(rules, f'{name}: the launcher writes no .pteroignore')
+        rules = re.search(r"\[\[ -e \.pteroignore \|\| -L \.pteroignore \]\] \|\| cat > \.pteroignore <<'END'\n(.*?\n)END\n", launcher(d), re.S)
+        check(rules, f'{name}: the launcher does not write .pteroignore only when there is none')
         kept, dropped = BACKUP[name]
         with tempfile.TemporaryDirectory() as server:
             for path in kept + dropped + ['.pteroignore']:
@@ -483,9 +483,12 @@ def rust_stub():
     check('the console and the log file hide the password',
           'checkpass1234' not in out + logs and '+rcon.password ***' in logs and 'Server startup complete' in logs, out + logs)
     check('GAME_UPDATE=0 does not run SteamCMD', not read('steam-calls'), out)
+    check('the first start writes the backup rules', '/steamapps' in read('.pteroignore'), out)
+    write(root + '/.pteroignore', 'mine\n')
     code, out, argv = start(WORLD_SEED='5', SERVER_URL='https://example.com/a?b=1&c=2')
     check('seed and URL are passed', argv and argv[argv.index('+server.seed') + 1] == '5'
           and argv[argv.index('+server.url') + 1] == 'https://example.com/a?b=1&c=2', out)
+    check('an existing .pteroignore is left as it is', read('.pteroignore') == 'mine\n', out)
     code, out, argv = start(MAP_URL='https://example.com/my.map')
     check('MAP_URL replaces level, size and seed', argv and '+server.levelurl' in argv and '+server.worldsize' not in argv
           and '+server.level' not in argv, out)
@@ -577,6 +580,7 @@ def rust_stub():
     code, out, argv = start(GAME_UPDATE='1')
     check('a half-unpacked SteamCMD is replaced', code == 0 and argv and has('steamcmd/linux32/steamcmd')
           and 'app_update' in read('steam-calls') and 'WARNING: the update failed' not in out, out)
+    check('the game gets the Steam client library', has('.steam/sdk32/steamclient.so') and has('.steam/sdk64/steamclient.so'), out)
     code, out = install(cut)
     check('install: a cut SteamCMD download fails and leaves none', code != 0 and not has('steamcmd/steamcmd.sh'), out)
     code, out = install(archive)
@@ -661,6 +665,11 @@ def rust_stub():
     os.remove(root + '/curl-calls')
     code, out, argv = start(MOD_FRAMEWORK='carbon')
     check('a published production build is preferred', code == 0 and read('curl-calls').split() == [ferrite_production], out)
+    serve(ferrite_production, ferrite[:len(ferrite) // 2])
+    write(root + '/preload/Carbon.Ferrite.dll', 'installed')
+    code, out, argv = start(MOD_FRAMEWORK='carbon')
+    check('a cut mod download keeps the installed mod', code == 0 and argv and 'The download is broken' in out
+          and read('preload/Carbon.Ferrite.dll') == 'installed' and 'engine=ferrite\nmod=carbon' in read('.egg-version'), out)
     offline()
     code, out, argv = start(MOD_FRAMEWORK='carbon')
     check('a failed mod update starts the installed mod', code == 0 and argv and 'could not be updated' in out, out)
