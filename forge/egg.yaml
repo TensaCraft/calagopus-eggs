@@ -42,7 +42,7 @@ config:
             esac
             mkdir -p .egg
             JQ=".egg/jq-1.8.2-${arch}"
-            if ! echo "${sum}  ${JQ}" | sha256sum -c --status 2>/dev/null; then
+            if ! echo "${sum}  ${JQ}" | sha256sum -c --status >/dev/null 2>&1; then
               rm -f -- "${JQ}" "${JQ}.part"
               fetch -o "${JQ}.part" "https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-${arch}"
               echo "${sum}  ${JQ}.part" | sha256sum -c --status
