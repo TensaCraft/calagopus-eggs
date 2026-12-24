@@ -265,7 +265,8 @@ config:
             else
               arg +server.level "${LEVEL:-}"
               arg +server.worldsize "${WORLD_SIZE:-}"
-              [[ "${WORLD_SEED:-0}" == 0 ]] || arg +server.seed "${WORLD_SEED}"
+              # Always passed: with no seed at all the game builds another map than with 0.
+              arg +server.seed "${WORLD_SEED:-0}"
               map="${LEVEL:-} ${WORLD_SIZE:-}, seed ${WORLD_SEED:-0}"
             fi
 
@@ -603,9 +604,9 @@ variables:
 - name: World Seed
   name_translations:
     uk: Seed світу
-  description: Procedural map seed.
+  description: Procedural map seed. With 0 the game picks one itself and keeps it.
   description_translations:
-    uk: Seed процедурної карти.
+    uk: Seed процедурної карти. З 0 гра обирає його сама й далі не змінює.
   order: 17
   env_variable: WORLD_SEED
   default_value: '0'

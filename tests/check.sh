@@ -321,7 +321,7 @@ def rust_stub():
             '+server.gamemode', 'vanilla', '+rcon.port', '28016', '+rcon.ip', '0.0.0.0', '+rcon.web', 'true',
             '+rcon.password', 'checkpass1234', '+server.hostname', env['HOSTNAME'], '+server.description', env['DESCRIPTION'],
             '+server.maxplayers', '50', '+server.saveinterval', '300', '+app.port', '28082', '+app.publicip', '127.0.0.1',
-            '+server.level', 'Procedural Map', '+server.worldsize', '3500', '-logfile']
+            '+server.level', 'Procedural Map', '+server.worldsize', '3500', '+server.seed', '0', '-logfile']
     want[2:2] = ['+a', 'two words', '$(touch p4)', ';', 'touch', 'p5', '']
     check('hostile values reach the game unchanged', code == 0 and argv == want, f'{code} {argv}\n{out}')
     check('nothing in the values is executed', not glob.glob(root + '/p[1-5]'), out)
