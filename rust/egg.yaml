@@ -211,6 +211,17 @@ config:
             mkdir -p .egg || die 'The server folder is not writable.'
             rm -rf .egg/mod
 
+            # A variable left from an older Rust egg: with it the image updates the game by itself, always to the public
+            # branch, before this launcher runs.
+            if [[ "${AUTO_UPDATE:-}" == 1 ]]; then
+              if [[ "${branch}" != public ]]; then
+                # The public branch is on the disk now, so the next start has to check all files.
+                touch .egg/reinstall
+                die "AUTO_UPDATE is on, a variable from an older Rust egg: the image has just updated the game to the public branch, not to ${branch}. An administrator must set AUTO_UPDATE to 0 or delete that variable from the egg."
+              fi
+              log 'WARNING: AUTO_UPDATE is on, a variable from an older Rust egg: the image updates the game by itself first, and without the network the server does not start. Set AUTO_UPDATE to 0 or delete that variable from the egg.'
+            fi
+
             # Checked now, before any long download.
             split_words "${ADDITIONAL_ARGS:-}" || die 'ADDITIONAL_ARGS has an unbalanced quote.'
             extra=("${words[@]}")

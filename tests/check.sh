@@ -515,6 +515,20 @@ def rust_stub():
           code == 1 and argv is None and 'must choose MOD_FRAMEWORK and set FRAMEWORK to egg' in out and files() == before
           and not os.listdir(root + '/.egg'), f'{out}\n{code} {set(files().items()) ^ set(before.items())}')
 
+    # A variable left from an older egg makes the image update the game itself, to the public branch, before the launcher.
+    fresh(steam=steam_ok)
+    code, out, argv = start(AUTO_UPDATE='1')
+    check('a leftover AUTO_UPDATE on the public branch starts with a warning', code == 0 and argv
+          and 'WARNING: AUTO_UPDATE is on' in out and '-beta public' in read('steam-calls'), out)
+    write(root + '/.egg-version', 'branch=staging\nbuild=7\nengine=ferrite\nmod=vanilla\n')
+    code, out, argv = start(AUTO_UPDATE='1', GAME_BRANCH='staging')
+    check('a leftover AUTO_UPDATE on another branch stops and asks for a check of all files', code == 1 and argv is None
+          and 'ERROR: AUTO_UPDATE is on' in out and has('.egg/reinstall'), out)
+    os.remove(root + '/steam-calls')
+    code, out, argv = start(GAME_BRANCH='staging')
+    check('the reinstall flag checks all files and is removed', code == 0 and argv and not has('.egg/reinstall')
+          and '-beta staging validate' in read('steam-calls'), out)
+
     # The game update and the Steam state.
     fresh()
     code, out, argv = start(GAME_UPDATE='true')
