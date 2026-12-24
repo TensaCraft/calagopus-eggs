@@ -1,9 +1,296 @@
 uuid: c4be6dca-d82f-4351-8e5a-980ab2da4f7a
 name: Rust
-description: A clean Rust Dedicated Server using the official Pterodactyl Rust image, SteamCMD installation, optional Carbon/Oxide support, and native Calagopus variables.
+description: 'A Rust Dedicated Server with a readable launcher: Steam branches including new-engine (Ferrite), Carbon or Oxide, and native Calagopus variables.'
 author: GIGABAIT
 config:
-  files: {}
+  files:
+    .egg/start.sh:
+      create_new: true
+      parser: file
+      replace:
+      - match: '#!/bin/bash'
+        insert_new: true
+        update_existing: true
+        if_value: null
+        replace_with: |-
+          #!/bin/bash
+          # Written by the panel before every start; edits made here are lost.
+          # Source: https://github.com/TensaCraft/calagopus-eggs
+          rm -f -- "$0"
+          cd /home/container || exit 1
+
+          log() { printf '[Launcher] %s\n' "$*"; }
+          die() { log "ERROR: $*"; exit 1; }
+          on() { [[ "${1:-}" == 1 || "${1,,}" == true ]]; }
+
+          app=258550
+          manifest="steamapps/appmanifest_${app}.acf"
+
+          # .egg-version records the installed branch, and the mod with the engine and game build it was put on.
+          state() { sed -n "s/^$1=//p" .egg-version 2>/dev/null; }
+          save_state() {
+            printf 'branch=%s\nbuild=%s\nengine=%s\nmod=%s\n' "${have_branch}" "${have_build}" "${have_engine}" "${have_mod}" > .egg-version.part
+            mv -f .egg-version.part .egg-version
+          }
+
+          game_complete() { [[ -f RustDedicated ]] && grep -Eq '"StateFlags"[[:space:]]+"4"' "${manifest}" 2>/dev/null; }
+          game_build() { sed -n 's/^[[:space:]]*"buildid"[[:space:]]*"\([0-9]*\)".*/\1/p' "${manifest}" 2>/dev/null | head -n 1; }
+
+          ensure_steamcmd() {
+            [[ -f steamcmd/steamcmd.sh ]] && return 0
+            log 'Downloading SteamCMD.'
+            mkdir -p steamcmd
+            curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 300 \
+              https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz | tar -xzf - -C steamcmd
+            [[ -f steamcmd/steamcmd.sh ]]
+          }
+
+          # $1: "validate" to check every game file.
+          update_game() {
+            local try
+            ensure_steamcmd || return 1
+            for try in 1 2 3; do
+              HOME="${PWD}" ./steamcmd/steamcmd.sh +force_install_dir "${PWD}" +login anonymous \
+                +app_update "${app}" -beta "${branch}" ${1:+"$1"} +quit 2>&1 | tee .egg/steamcmd.log
+              if [[ "${PIPESTATUS[0]}" == 0 ]] && grep -Eq "Success! App '${app}' (fully installed|already up to date)" .egg/steamcmd.log && game_complete; then
+                return 0
+              fi
+              log "SteamCMD did not finish (try ${try} of 3)."
+              [[ "${try}" == 3 ]] || sleep 5
+            done
+            return 1
+          }
+
+          mod_present() {
+            case "${mod}.${engine}" in
+              carbon*.ferrite) [[ -f preload/Carbon.Ferrite.dll ]] ;;
+              carbon*.unity) [[ -f libdoorstop.so && -f carbon/managed/Carbon.Preloader.dll ]] ;;
+              oxide.ferrite) [[ -f preload/Oxide.Rust.Bootstrap.dll ]] ;;
+              oxide.unity) [[ -f RustDedicated_Data/Managed/Oxide.Rust.dll ]] ;;
+            esac
+          }
+          # Installed, for this engine, and for Oxide (it replaces game files) on this game build.
+          mod_current() {
+            [[ "${have_mod}" == "${mod}" && "${have_engine}" == "${engine}" ]] && mod_present &&
+              [[ "${mod}" != oxide || "${have_build}" == "${build}" ]]
+          }
+
+          # Only the loaders: carbon/, oxide/, server/ and HarmonyMods/ belong to the owner.
+          remove_carbon() { rm -f preload/Carbon.Ferrite.dll; }
+          remove_oxide() {
+            rm -f preload/Oxide.Rust.Bootstrap.dll
+            # Oxide.Ext.*.dll are extensions the owner added, not Oxide itself.
+            [[ ! -d RustDedicated_Data/Managed ]] ||
+              find RustDedicated_Data/Managed -maxdepth 1 -name 'Oxide.*.dll' ! -name 'Oxide.Ext.*' -delete
+          }
+
+          install_mod() {
+            local base variant suffix tags tag urls url code got list file=.egg/mod/archive
+            if [[ "${mod}" == oxide ]]; then
+              if [[ "${engine}" == ferrite ]]; then
+                urls=(https://downloads.oxidemod.com/artifacts/Oxide.Rust/ferrite/Oxide.Rust-linux.zip)
+              elif [[ "${branch}" == *staging ]]; then
+                urls=(https://downloads.oxidemod.com/artifacts/Oxide.Rust/staging/Oxide.Rust-linux.zip)
+              else
+                urls=(https://github.com/OxideMod/Oxide.Rust/releases/latest/download/Oxide.Rust-linux.zip)
+              fi
+            else
+              base=https://github.com/CarbonCommunity/Carbon/releases/download
+              variant=Release
+              [[ "${mod}" != carbon-minimal ]] || variant=Minimal
+              suffix=''
+              [[ "${engine}" != ferrite ]] || suffix=.Ferrite
+              if [[ "${branch}" == *staging ]]; then
+                [[ "${variant}" != Release ]] || variant=Debug
+                tags=(rustbeta_staging_build)
+                [[ "${engine}" != ferrite ]] || tags=(rustbeta_staging_ferrite_build)
+              elif [[ "${engine}" == unity ]]; then
+                tags=(production_build)
+                [[ "${branch}" != release ]] || tags=(rustbeta_release_build)
+              else
+                tags=(rustbeta_release_ferrite_build)
+                # The production build for the new engine appears when Facepunch switches the public branch.
+                [[ "${branch}" != public ]] || tags=(production_build rustbeta_release_ferrite_build)
+              fi
+              urls=()
+              for tag in "${tags[@]}"; do urls+=("${base}/${tag}/Carbon.Linux.${variant}${suffix}.tar.gz"); done
+            fi
+
+            mkdir -p .egg/mod || return 1
+            got=''
+            for url in "${urls[@]}"; do
+              if code="$(curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 900 -o "${file}" -w '%{http_code}' "${url}" 2>.egg/mod/error)"; then
+                got=1
+                break
+              fi
+              # Only a build that is not published moves on to the next one.
+              [[ "${code}" == 404 ]] || break
+            done
+            [[ -n "${got}" ]] || { log "Download failed: ${url}: $(tail -n 1 .egg/mod/error)"; return 1; }
+
+            if [[ "${url}" == *.zip ]]; then
+              unzip -tq "${file}" >/dev/null && list="$(unzip -Z1 "${file}")"
+            else
+              list="$(tar -tzf "${file}")"
+            fi || { log "The download is broken: ${url}"; return 1; }
+            if grep -qE '^/|(^|/)\.\.(/|$)' <<<"${list}"; then
+              log "The download has unsafe paths and was not unpacked: ${url}"
+              return 1
+            fi
+
+            log "Installing ${mod} from ${url}"
+            # Recorded as unfinished until the files are all there.
+            have_mod="${mod}" have_engine='' have_build=''
+            save_state
+            if [[ "${mod}" == oxide ]]; then remove_carbon; else remove_oxide; fi
+            if [[ "${url}" == *.zip ]]; then
+              unzip -o -q "${file}" || return 1
+            else
+              tar --no-same-owner -xzf "${file}" || return 1
+            fi
+            mod_present || { log "The download did not bring the ${mod} loader."; return 1; }
+            have_engine="${engine}" have_build="${build}"
+            save_state
+          }
+
+          main() {
+            local branch mod engine build validate leaving_oxide map arg shown extra args have_branch have_build have_engine have_mod
+
+            log 'Game and mod updates are done by this launcher (GAME_UPDATE, MOD_UPDATE); image lines about auto update do not apply.'
+            [[ "${FRAMEWORK:-}" == egg ]] || log 'WARNING: FRAMEWORK is not "egg", so the image may change game files by itself. Set FRAMEWORK to egg.'
+            case "${RCON_PASS:-}" in
+              ''|changeme|change-me*) die 'RCON_PASS is empty or a public example value. Set your own RCON password, then start the server again.' ;;
+            esac
+            branch="${GAME_BRANCH:-public}"
+            case "${branch}" in
+              public|release|staging|last-month|new-engine|new-engine-release|new-engine-staging) ;;
+              *) die "Unknown GAME_BRANCH: ${branch}." ;;
+            esac
+            mod="${MOD_FRAMEWORK:-vanilla}"
+            case "${mod}" in
+              vanilla|carbon|carbon-minimal|oxide) ;;
+              *) die "Unknown MOD_FRAMEWORK: ${mod}." ;;
+            esac
+
+            # A stop during the preparation must not go on to start the game.
+            trap 'log "Stopped before the game started."; exit 0' INT TERM
+            mkdir -p .egg || die 'The server folder is not writable.'
+            rm -rf .egg/mod
+
+            # Quotes group words; nothing here is run by a shell. Checked now, before any long download.
+            extra=()
+            if [[ -n "${ADDITIONAL_ARGS:-}" ]]; then
+              printf '%s\n' "${ADDITIONAL_ARGS}" | xargs -r printf '%s\0' >.egg/args 2>/dev/null || die 'ADDITIONAL_ARGS has an unbalanced quote.'
+              mapfile -d '' -t extra <.egg/args
+              rm -f .egg/args
+            fi
+
+            have_branch="$(state branch)" have_build="$(state build)" have_engine="$(state engine)" have_mod="$(state mod)"
+            validate='' leaving_oxide=''
+            [[ "${have_branch}" == "${branch}" && ! -e .egg/reinstall ]] || validate=validate
+            ! on "${GAME_VALIDATE:-0}" || validate=validate
+            # Oxide replaces game files; only Steam puts the originals back.
+            [[ "${have_mod}" != oxide || "${mod}" == oxide ]] || leaving_oxide=1 validate=validate
+
+            if on "${GAME_UPDATE:-1}" || [[ -n "${validate}" ]] || ! game_complete; then
+              log "Updating Rust from Steam, branch ${branch}${validate:+, checking all files}."
+              if [[ -n "${validate}" && "${have_mod}" == oxide ]]; then
+                have_engine=''
+                save_state
+              fi
+              if update_game ${validate} </dev/null; then
+                have_branch="${branch}"
+                save_state
+                rm -f .egg/reinstall
+                mkdir -p .steam/sdk32 .steam/sdk64
+                cp -f steamcmd/linux32/steamclient.so .steam/sdk32/steamclient.so
+                cp -f steamcmd/linux64/steamclient.so .steam/sdk64/steamclient.so
+              elif [[ "${have_branch}" == "${branch}" && -z "${leaving_oxide}" ]] && game_complete; then
+                log 'WARNING: the update failed (see above); starting the installed game.'
+              else
+                die "Rust, branch ${branch}, could not be installed (see above)."
+              fi
+            fi
+
+            [[ -f RustDedicated ]] || die 'There is no RustDedicated file. Reinstall the server.'
+            engine=unity
+            [[ "$(head -c 2 RustDedicated)" != '#!' ]] || engine=ferrite
+            build="$(game_build)"
+
+            if [[ "${mod}" == vanilla ]]; then
+              if [[ "${have_mod}" != vanilla ]]; then
+                remove_carbon
+                remove_oxide
+              fi
+              if [[ "${have_mod} ${have_engine} ${have_build}" != "vanilla ${engine} ${build}" ]]; then
+                have_mod=vanilla have_engine="${engine}" have_build="${build}"
+                save_state
+              fi
+            elif mod_current && ! on "${MOD_UPDATE:-1}"; then
+              log "Mod updates are off; keeping the installed ${mod}."
+            elif ! install_mod </dev/null; then
+              mod_current || die "${mod} could not be installed (see above); not starting a modded server without it."
+              log "WARNING: ${mod} could not be updated (see above); starting the installed one."
+            fi
+            rm -rf .egg/mod
+
+            args=(-batchmode -nographics)
+            # An empty setting is left out, so server.cfg applies.
+            arg() { [[ -z "${2:-}" ]] || args+=("$1" "$2"); }
+            arg +server.port "${SERVER_PORT:-}"
+            arg +server.queryport "${QUERY_PORT:-}"
+            arg +server.identity "${SERVER_IDENTITY:-}"
+            arg +server.gamemode "${GAMEMODE:-}"
+            arg +rcon.port "${RCON_PORT:-}"
+            args+=(+rcon.ip 0.0.0.0 +rcon.web true)
+            arg +rcon.password "${RCON_PASS}"
+            arg +server.hostname "${HOSTNAME:-}"
+            arg +server.description "${DESCRIPTION:-}"
+            arg +server.url "${SERVER_URL:-}"
+            arg +server.headerimage "${SERVER_IMG:-}"
+            arg +server.logoimage "${SERVER_LOGO:-}"
+            arg +server.maxplayers "${MAX_PLAYERS:-}"
+            arg +server.saveinterval "${SAVEINTERVAL:-}"
+            arg +app.port "${APP_PORT:-}"
+            arg +app.publicip "${APP_PUBLIC_IP:-}"
+            arg +server.tags "${SERVER_TAGS:-}"
+            if [[ -n "${MAP_URL:-}" ]]; then
+              arg +server.levelurl "${MAP_URL}"
+              map="${MAP_URL}"
+            else
+              arg +server.level "${LEVEL:-}"
+              arg +server.worldsize "${WORLD_SIZE:-}"
+              [[ "${WORLD_SEED:-0}" == 0 ]] || arg +server.seed "${WORLD_SEED}"
+              map="${LEVEL:-} ${WORLD_SIZE:-}, seed ${WORLD_SEED:-0}"
+            fi
+            args+=("${extra[@]}")
+
+            mkdir -p logs
+            # tee ignores the stop signals, so the last lines of a stop are kept.
+            exec > >(trap '' INT TERM; exec tee -a "logs/$(date +%Y-%m-%d-%H%M).log") 2>&1
+            shown=()
+            for arg in "${args[@]}"; do
+              arg="${arg//"${RCON_PASS}"/***}"
+              [[ -n "${arg}" && "${arg}" != *[[:space:]]* ]] || arg="\"${arg}\""
+              shown+=("${arg}")
+            done
+            log "Engine: ${engine}, build: ${build:-unknown}, branch: ${branch}, mod: ${mod}, map: ${map}"
+            log "Starting: ./RustDedicated ${shown[*]} -logfile"
+
+            # -logfile without a path, and last: the log goes to standard output.
+            if [[ "${mod}" == carbon* && "${engine}" == unity ]]; then
+              export DOORSTOP_ENABLED=1 DOORSTOP_TARGET_ASSEMBLY="${PWD}/carbon/managed/Carbon.Preloader.dll"
+              exec env LD_PRELOAD="${PWD}/libdoorstop.so" ./RustDedicated "${args[@]}" -logfile
+            fi
+            exec ./RustDedicated "${args[@]}" -logfile
+          }
+
+          main
+      - match: ''
+        insert_new: false
+        update_existing: true
+        if_value: null
+        replace_with: ''
   startup:
     done:
     - Server startup complete
@@ -19,35 +306,67 @@ scripts:
       #!/bin/bash
       set -euo pipefail
 
+      cd /mnt/server
+      branch="${GAME_BRANCH:-public}"
       steam_archive="$(mktemp)"
-      trap 'rm -f "${steam_archive}"' EXIT
-      mkdir -p /mnt/server/steamcmd /mnt/server/steamapps
+      steam_log="$(mktemp)"
+      trap 'rm -f "${steam_archive}" "${steam_log}"' EXIT
+      mkdir -p steamcmd steamapps server
       curl -fL --retry 3 --retry-delay 2 -o "${steam_archive}" https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz
-      tar -xzf "${steam_archive}" -C /mnt/server/steamcmd
-      HOME=/mnt/server /mnt/server/steamcmd/steamcmd.sh +force_install_dir /mnt/server +login anonymous +app_update 258550 ${SRCDS_BETAID:+-beta ${SRCDS_BETAID}} validate +quit
-      mkdir -p /mnt/server/.steam/sdk32 /mnt/server/.steam/sdk64
-      cp /mnt/server/steamcmd/linux32/steamclient.so /mnt/server/.steam/sdk32/steamclient.so
-      cp /mnt/server/steamcmd/linux64/steamclient.so /mnt/server/.steam/sdk64/steamclient.so
-      mkdir -p /mnt/server/server
-      echo "Installed Rust Dedicated Server."
+      tar -xzf "${steam_archive}" -C steamcmd
+      rm -f .egg-version
+      installed=0
+      for try in 1 2 3; do
+        if HOME=/mnt/server ./steamcmd/steamcmd.sh +force_install_dir /mnt/server +login anonymous +app_update 258550 -beta "${branch}" validate +quit | tee "${steam_log}" \
+          && grep -q "Success! App '258550' fully installed" "${steam_log}" \
+          && grep -Eq '"StateFlags"[[:space:]]+"4"' steamapps/appmanifest_258550.acf; then
+          installed=1
+          break
+        fi
+        echo "SteamCMD did not finish (try ${try} of 3)."
+      done
+      if [[ "${installed}" != 1 ]]; then
+        echo "ERROR: installing Rust, branch ${branch}, failed."
+        exit 1
+      fi
+      mkdir -p .steam/sdk32 .steam/sdk64
+      cp steamcmd/linux32/steamclient.so .steam/sdk32/steamclient.so
+      cp steamcmd/linux64/steamclient.so .steam/sdk64/steamclient.so
+      printf 'branch=%s\n' "${branch}" > .egg-version
+      echo "Installed Rust Dedicated Server, branch ${branch}. Carbon or Oxide is added on the first start."
 startup_commands:
-  Procedural Map: exec ./RustDedicated -batchmode -nographics +server.port {{SERVER_PORT}} +server.queryport {{QUERY_PORT}} +server.identity \"{{SERVER_IDENTITY}}\" +server.gamemode \"{{GAMEMODE}}\" +rcon.port {{RCON_PORT}} +rcon.ip 0.0.0.0 +rcon.web true +server.hostname \"{{HOSTNAME}}\" +server.description \"{{DESCRIPTION}}\" +server.url \"{{SERVER_URL}}\" +server.headerimage \"{{SERVER_IMG}}\" +server.logoimage \"{{SERVER_LOGO}}\" +server.maxplayers {{MAX_PLAYERS}} +rcon.password \"{{RCON_PASS}}\" +server.saveinterval {{SAVEINTERVAL}} +app.port {{APP_PORT}} +app.publicip \"{{APP_PUBLIC_IP}}\" +server.tags \"{{SERVER_TAGS}}\" -logfile logs/server.log +server.level \"{{LEVEL}}\" +server.worldsize {{WORLD_SIZE}} +server.seed \"{{WORLD_SEED}}\" {{ADDITIONAL_ARGS}}
-  Custom Map: exec ./RustDedicated -batchmode -nographics +server.port {{SERVER_PORT}} +server.queryport {{QUERY_PORT}} +server.identity \"{{SERVER_IDENTITY}}\" +server.gamemode \"{{GAMEMODE}}\" +rcon.port {{RCON_PORT}} +rcon.ip 0.0.0.0 +rcon.web true +server.hostname \"{{HOSTNAME}}\" +server.description \"{{DESCRIPTION}}\" +server.url \"{{SERVER_URL}}\" +server.headerimage \"{{SERVER_IMG}}\" +server.logoimage \"{{SERVER_LOGO}}\" +server.maxplayers {{MAX_PLAYERS}} +rcon.password \"{{RCON_PASS}}\" +server.saveinterval {{SAVEINTERVAL}} +app.port {{APP_PORT}} +app.publicip \"{{APP_PUBLIC_IP}}\" +server.tags \"{{SERVER_TAGS}}\" -logfile logs/server.log +server.levelurl \"{{MAP_URL}}\" {{ADDITIONAL_ARGS}}
+  Default: bash .egg/start.sh
 force_outgoing_ip: false
 separate_port: false
 features: []
 docker_images:
-  Rust: ghcr.io/pterodactyl/games:rust
+  Rust: ghcr.io/sturdystubs/aioegg:production
 file_denylist: []
 variables:
-- name: Modding Framework
+- name: Game Branch
+  name_translations:
+    uk: Гілка гри
+  description: 'Steam branch of the server. new-engine* is Facepunch''s test build of the new engine (Ferrite): use it only on a test server, plugins may fail.'
+  description_translations:
+    uk: 'Гілка Steam для сервера. new-engine* — тестова збірка Facepunch на новому рушії (Ferrite): лише для тестового сервера, плагіни можуть не працювати.'
+  order: 1
+  env_variable: GAME_BRANCH
+  default_value: public
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - string
+  - in:public,release,staging,last-month,new-engine,new-engine-release,new-engine-staging
+- name: Mod Framework
   name_translations:
     uk: Фреймворк модифікацій
-  description: Runtime framework managed by the official Pterodactyl Rust image.
+  description: vanilla, carbon, carbon-minimal or oxide. The build that fits the game engine and branch is chosen at start.
   description_translations:
-    uk: Фреймворк, яким керує офіційний Rust-образ Pterodactyl.
-  order: 1
-  env_variable: FRAMEWORK
+    uk: vanilla, carbon, carbon-minimal або oxide. Збірка під рушій і гілку гри обирається під час запуску.
+  order: 2
+  env_variable: MOD_FRAMEWORK
   default_value: vanilla
   user_viewable: true
   user_editable: true
@@ -55,15 +374,15 @@ variables:
   rules:
   - required
   - string
-  - in:vanilla,carbon,oxide
-- name: Automatic Updates
+  - in:vanilla,carbon,carbon-minimal,oxide
+- name: Game Updates
   name_translations:
-    uk: Автоматичні оновлення
-  description: Update the stable Rust branch through SteamCMD when the official runtime image starts.
+    uk: Оновлення гри
+  description: Update the game through SteamCMD before every start.
   description_translations:
-    uk: Оновлювати стабільну гілку Rust через SteamCMD під час запуску офіційного runtime-образу.
-  order: 2
-  env_variable: AUTO_UPDATE
+    uk: Оновлювати гру через SteamCMD перед кожним запуском.
+  order: 3
+  env_variable: GAME_UPDATE
   default_value: '1'
   user_viewable: true
   user_editable: true
@@ -71,29 +390,43 @@ variables:
   rules:
   - required
   - boolean
-- name: Steam Branch
+- name: Mod Updates
   name_translations:
-    uk: Гілка Steam
-  description: Optional beta branch used during installation. The image's own update at start always uses the public branch; for another branch turn Automatic Updates off.
+    uk: Оновлення модів
+  description: Update Carbon or Oxide before every start. A missing mod is installed even when this is off.
   description_translations:
-    uk: Необов’язкова бета-гілка для встановлення. Власне оновлення образу під час запуску завжди бере публічну гілку; для іншої гілки вимкніть автооновлення.
-  order: 3
-  env_variable: SRCDS_BETAID
-  default_value: ''
+    uk: Оновлювати Carbon чи Oxide перед кожним запуском. Відсутній мод встановлюється, навіть коли це вимкнено.
+  order: 4
+  env_variable: MOD_UPDATE
+  default_value: '1'
   user_viewable: true
   user_editable: true
   secret: false
   rules:
-  - nullable
-  - string
-  - max:64
+  - required
+  - boolean
+- name: Validate Game Files
+  name_translations:
+    uk: Перевірка файлів гри
+  description: Check all game files before every start (slow).
+  description_translations:
+    uk: Перевіряти всі файли гри перед кожним запуском (повільно).
+  order: 5
+  env_variable: GAME_VALIDATE
+  default_value: '0'
+  user_viewable: true
+  user_editable: true
+  secret: false
+  rules:
+  - required
+  - boolean
 - name: Server Name
   name_translations:
     uk: Назва сервера
-  description: 'Name displayed in the Rust server list. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Name displayed in the Rust server list.
   description_translations:
-    uk: 'Назва у списку серверів Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 4
+    uk: Назва у списку серверів Rust.
+  order: 6
   env_variable: HOSTNAME
   default_value: A Rust Server
   user_viewable: true
@@ -106,10 +439,10 @@ variables:
 - name: Description
   name_translations:
     uk: Опис
-  description: 'Description displayed in the Rust server list. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Description displayed in the Rust server list.
   description_translations:
-    uk: 'Опис у списку серверів Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 5
+    uk: Опис у списку серверів Rust.
+  order: 7
   env_variable: DESCRIPTION
   default_value: ''
   user_viewable: true
@@ -122,10 +455,10 @@ variables:
 - name: Website URL
   name_translations:
     uk: URL сайту
-  description: 'Optional server website URL. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Optional server website URL.
   description_translations:
-    uk: 'Необов''язковий URL сайту сервера. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 6
+    uk: Необов'язковий URL сайту сервера.
+  order: 8
   env_variable: SERVER_URL
   default_value: ''
   user_viewable: true
@@ -137,10 +470,10 @@ variables:
 - name: Header Image
   name_translations:
     uk: Зображення заголовка
-  description: 'Optional direct URL to the server header image. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Optional direct URL to the server header image.
   description_translations:
-    uk: 'Необов''язковий прямий URL зображення сервера. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 7
+    uk: Необов'язковий прямий URL зображення сервера.
+  order: 9
   env_variable: SERVER_IMG
   default_value: ''
   user_viewable: true
@@ -152,10 +485,10 @@ variables:
 - name: Logo Image
   name_translations:
     uk: Логотип
-  description: 'Optional direct URL to the server logo. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Optional direct URL to the server logo.
   description_translations:
-    uk: 'Необов''язковий прямий URL логотипа сервера. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 8
+    uk: Необов'язковий прямий URL логотипа сервера.
+  order: 10
   env_variable: SERVER_LOGO
   default_value: ''
   user_viewable: true
@@ -167,10 +500,10 @@ variables:
 - name: Server Tags
   name_translations:
     uk: Теги сервера
-  description: 'Comma-separated Rust browser tags. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Comma-separated Rust browser tags.
   description_translations:
-    uk: 'Теги браузера Rust через кому. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 9
+    uk: Теги браузера Rust через кому.
+  order: 11
   env_variable: SERVER_TAGS
   default_value: ''
   user_viewable: true
@@ -186,7 +519,7 @@ variables:
   description: Save directory identity.
   description_translations:
     uk: Ідентифікатор каталогу збережень.
-  order: 10
+  order: 12
   env_variable: SERVER_IDENTITY
   default_value: rust
   user_viewable: true
@@ -200,10 +533,10 @@ variables:
 - name: Game Mode
   name_translations:
     uk: Режим гри
-  description: 'Rust game mode. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Rust game mode.
   description_translations:
-    uk: 'Режим гри Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 11
+    uk: Режим гри Rust.
+  order: 13
   env_variable: GAMEMODE
   default_value: vanilla
   user_viewable: true
@@ -216,10 +549,10 @@ variables:
 - name: Level
   name_translations:
     uk: Тип карти
-  description: 'Rust level generator. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Rust level generator.
   description_translations:
-    uk: 'Генератор карти Rust. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 12
+    uk: Генератор карти Rust.
+  order: 14
   env_variable: LEVEL
   default_value: Procedural Map
   user_viewable: true
@@ -235,7 +568,7 @@ variables:
   description: Maximum simultaneous players.
   description_translations:
     uk: Максимальна кількість одночасних гравців.
-  order: 13
+  order: 15
   env_variable: MAX_PLAYERS
   default_value: '50'
   user_viewable: true
@@ -252,7 +585,7 @@ variables:
   description: Procedural map size.
   description_translations:
     uk: Розмір процедурної карти.
-  order: 14
+  order: 16
   env_variable: WORLD_SIZE
   default_value: '3500'
   user_viewable: true
@@ -266,10 +599,10 @@ variables:
 - name: World Seed
   name_translations:
     uk: Seed світу
-  description: 'Procedural map seed. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Procedural map seed.
   description_translations:
-    uk: 'Seed процедурної карти. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 15
+    uk: Seed процедурної карти.
+  order: 17
   env_variable: WORLD_SEED
   default_value: '0'
   user_viewable: true
@@ -282,10 +615,10 @@ variables:
 - name: Custom Map URL
   name_translations:
     uk: URL власної карти
-  description: 'Direct URL required by the Custom Map startup profile. The image passes this through a shell: avoid $ ` " \ characters.'
+  description: Direct URL of a custom map. When set, level, world size and seed are not used.
   description_translations:
-    uk: 'Прямий URL, обов''язковий для профілю запуску Custom Map. Образ передає це значення через оболонку: не вживайте символи $ ` " \.'
-  order: 16
+    uk: Прямий URL власної карти. Якщо задано, тип, розмір і seed світу не використовуються.
+  order: 18
   env_variable: MAP_URL
   default_value: ''
   user_viewable: true
@@ -300,7 +633,7 @@ variables:
   description: Allocated RCON port.
   description_translations:
     uk: Виділений порт RCON.
-  order: 17
+  order: 19
   env_variable: RCON_PORT
   default_value: '28016'
   user_viewable: true
@@ -317,7 +650,7 @@ variables:
   description: RCON password. Letters, digits, - and _ only.
   description_translations:
     uk: Пароль RCON. Лише літери, цифри, - та _.
-  order: 18
+  order: 20
   env_variable: RCON_PASS
   default_value: ''
   user_viewable: true
@@ -336,7 +669,7 @@ variables:
   description: Allocated Steam query port.
   description_translations:
     uk: Виділений Steam query-порт.
-  order: 19
+  order: 21
   env_variable: QUERY_PORT
   default_value: '28017'
   user_viewable: true
@@ -353,7 +686,7 @@ variables:
   description: Rust companion app port; -1 disables it.
   description_translations:
     uk: Порт застосунку Rust; -1 вимикає його.
-  order: 20
+  order: 22
   env_variable: APP_PORT
   default_value: '28082'
   user_viewable: true
@@ -370,7 +703,7 @@ variables:
   description: Optional public IP advertised to the companion app.
   description_translations:
     uk: Необов'язкова публічна IP для застосунку.
-  order: 21
+  order: 23
   env_variable: APP_PUBLIC_IP
   default_value: ''
   user_viewable: true
@@ -385,7 +718,7 @@ variables:
   description: Automatic save interval in seconds.
   description_translations:
     uk: Інтервал автозбереження у секундах.
-  order: 22
+  order: 24
   env_variable: SAVEINTERVAL
   default_value: '300'
   user_viewable: true
@@ -399,10 +732,10 @@ variables:
 - name: Additional Arguments
   name_translations:
     uk: Додаткові аргументи
-  description: 'Advanced RustDedicated arguments. The image passes this through a shell: $ and ` are interpreted.'
+  description: Additional RustDedicated arguments. Quotes group words and a backslash escapes the next character; nothing is run by a shell.
   description_translations:
-    uk: 'Додаткові аргументи RustDedicated. Образ передає це значення через оболонку: $ та ` інтерпретуються.'
-  order: 23
+    uk: Додаткові аргументи RustDedicated. Лапки об’єднують слова, а зворотна коса риска екранує наступний символ; оболонка нічого не виконує.
+  order: 25
   env_variable: ADDITIONAL_ARGS
   default_value: ''
   user_viewable: true
@@ -412,3 +745,19 @@ variables:
   - nullable
   - string
   - max:2048
+- name: Image Framework
+  name_translations:
+    uk: Фреймворк образу
+  description: 'Fixed value: it tells the runtime image to leave game and mod updates to the launcher.'
+  description_translations:
+    uk: 'Фіксоване значення: вказує образу залишити оновлення гри та модів лаунчеру.'
+  order: 26
+  env_variable: FRAMEWORK
+  default_value: egg
+  user_viewable: false
+  user_editable: false
+  secret: false
+  rules:
+  - required
+  - string
+  - in:egg
