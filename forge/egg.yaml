@@ -83,6 +83,10 @@ config:
             [[ -n "${args_file}" ]] || { log "The installer did not create unix_args.txt."; exit 1; }
             mkdir -p libraries mods
             cp -a "${stage}/libraries/." libraries/
+            # Newer Forge also needs the jar that unix_args.txt names next to libraries/.
+            for file in "${stage}"/*.jar; do
+              [[ "${file##*/}" == "${jar}" ]] || mv -f -- "${file}" .
+            done
             ln -sfn "${args_file#"${stage}"/}" "${core_file}"
             save_version "${target}"
             log "Installed ${target}."
