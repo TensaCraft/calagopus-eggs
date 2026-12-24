@@ -154,7 +154,10 @@ config:
           }
 
           main() {
-            local branch mod engine build validate leaving_oxide map arg shown extra args have_branch have_build have_engine have_mod
+            local branch mod engine build validate leaving_oxide map arg shown extra args passed have_branch have_build have_engine have_mod
+
+            # Whatever follows the script in the startup command (RustWipe appends convars there).
+            passed=("$@")
 
             log 'Game and mod updates are done by this launcher (GAME_UPDATE, MOD_UPDATE); image lines about auto update do not apply.'
             [[ "${FRAMEWORK:-}" == egg ]] || log 'WARNING: FRAMEWORK is not "egg", so the image may change game files by itself. Set FRAMEWORK to egg.'
@@ -263,7 +266,8 @@ config:
               [[ "${WORLD_SEED:-0}" == 0 ]] || arg +server.seed "${WORLD_SEED}"
               map="${LEVEL:-} ${WORLD_SIZE:-}, seed ${WORLD_SEED:-0}"
             fi
-            args+=("${extra[@]}")
+            # Last, so that a value from the startup command wins over the variables.
+            args+=("${extra[@]}" "${passed[@]}")
 
             mkdir -p logs
             # tee ignores the stop signals, so the last lines of a stop are kept.
@@ -285,7 +289,7 @@ config:
             exec ./RustDedicated "${args[@]}" -logfile
           }
 
-          main
+          main "$@"
       - match: ''
         insert_new: false
         update_existing: true

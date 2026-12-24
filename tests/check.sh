@@ -330,6 +330,12 @@ def rust_stub():
     check('seed and URL are passed', argv and argv[argv.index('+server.seed') + 1] == '5'
           and argv[argv.index('+server.url') + 1] == 'https://example.com/a?b=1&c=2', out)
     check('a FRAMEWORK other than egg is warned about', code == 0 and 'WARNING: FRAMEWORK is not "egg"' in out, out)
+    # RustWipe appends convars to the Default command, with quotes only around values with spaces.
+    # The image's "eval echo" drops those quotes, so such a value arrives as separate words.
+    code, out, argv = start(STARTUP=base['STARTUP'] + ' +server.pve true +server.motd "two words"', ADDITIONAL_ARGS='+a b')
+    want = ['+a', 'b', '+server.pve', 'true', '+server.motd', 'two', 'words', '-logfile']
+    check('arguments of the startup command come last and are printed',
+          code == 0 and argv and argv[-8:] == want and ' '.join(want) in out, f'{argv}\n{out}')
     code, out, argv = start(MAP_URL='https://example.com/my.map')
     check('MAP_URL replaces level, size and seed', argv and '+server.levelurl' in argv and '+server.worldsize' not in argv
           and '+server.level' not in argv, out)
