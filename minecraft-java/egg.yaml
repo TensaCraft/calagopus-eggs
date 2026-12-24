@@ -1079,9 +1079,9 @@ variables:
 - name: Extra JVM Arguments
   name_translations:
     uk: Додаткові аргументи JVM
-  description: Extra Java options placed before -jar, separated by spaces; quotes are not interpreted. Your own -Xmx overrides the heap settings.
+  description: 'Extra Java options placed before -jar, separated by spaces. Values are passed as is: do not use quotes or shell characters. Your own -Xmx overrides the heap settings.'
   description_translations:
-    uk: Додаткові параметри Java перед -jar, через пробіл; лапки не обробляються. Власний -Xmx має перевагу над налаштуваннями купи.
+    uk: 'Додаткові параметри Java перед -jar, через пробіл. Значення передаються як є: не вживайте лапки та спецсимволи оболонки. Власний -Xmx має перевагу над налаштуваннями купи.'
   order: 43
   env_variable: JVM_EXTRA_ARGS
   default_value: ''
