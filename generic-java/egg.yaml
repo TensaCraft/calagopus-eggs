@@ -120,7 +120,7 @@ variables:
     uk: Файл JAR
   description: JAR file that starts the application.
   description_translations:
-    uk: JAR-файл, який запускає сервер.
+    uk: JAR-файл, який запускає застосунок.
   order: 1
   env_variable: JARFILE
   default_value: server.jar

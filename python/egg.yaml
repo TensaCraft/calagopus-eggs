@@ -247,9 +247,9 @@ variables:
 - name: Requirements file
   name_translations:
     uk: Файл залежностей
-  description: if there are other requirements files to choose from.
+  description: Requirements file whose packages are installed before every start. A missing file is skipped.
   description_translations:
-    uk: Файл requirements, який потрібно встановити.
+    uk: Файл requirements, пакети з якого встановлюються перед кожним запуском. Якщо файлу немає, крок пропускається.
   order: 7
   env_variable: REQUIREMENTS_FILE
   default_value: requirements.txt
